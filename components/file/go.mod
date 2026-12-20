@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/stretchr/testify v1.12.1
-	github.com/tranchida/gocamel v1.0.0
+	github.com/tranchida/gocamel v1.1.0
 )
 
 require (

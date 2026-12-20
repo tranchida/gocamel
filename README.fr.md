@@ -4,7 +4,7 @@
 
 **Framework d'Intégration d'Entreprise pour Go**
 
-[![Release](https://img.shields.io/badge/version-v1.0.0-blue)](https://github.com/tranchida/gocamel/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/version-v1.1.0-blue)](https://github.com/tranchida/gocamel/releases/tag/v1.1.0)
 [![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go)](https://golang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
@@ -40,7 +40,7 @@ Go. Elle fournit un puissant DSL pour créer des routes d'intégration connectan
 
 ## 📦 Installation
 
-La version **v1.0.0** est la première version stable de GoCamel, issue d'un audit complet de sécurité, de concurrence et de fiabilité couvrant le moteur de routage, Simple Language, JSONPath, les DataFormats, les modules d'observabilité et les 17 composants optionnels (avec support d'Ollama Cloud et mises à jour CVE). Voir le [CHANGELOG](CHANGELOG.md) et les [notes de version v1.0.0](hugo-site/content/fr/releases/v1.0.0.md). Les versions jusqu'à v0.16.0 restent disponibles sous l'ancien chemin `gitlab.com/tranchida/gocamel`.
+La version **v1.1.0** ajoute au cœur XPath 1.0 et la validation XML Schema (XSD) sans dépendance externe, un DSL YAML déclaratif pour les routes (module `dsl/yaml`), le composant Cisco Webex (`components/webex`), et corrige les prédicats Simple avec opérateurs entre placeholders. Voir le [CHANGELOG](CHANGELOG.md) et les [notes de version v1.1.0](hugo-site/content/fr/releases/v1.1.0.md). Les versions jusqu'à v0.16.0 restent disponibles sous l'ancien chemin `gitlab.com/tranchida/gocamel`.
 
 Go **1.27.0 ou ultérieur** est requis pour le cœur, les composants et les exemples. Le workspace et `.go-version` utilisent Go 1.27.0 par défaut.
 
@@ -50,7 +50,7 @@ template, sql, sql-stored, net, mock, validator, ainsi que XPath et XSD) n'a **a
 CGO (les tests utilisent le driver pure-Go `modernc.org/sqlite`) :
 
 ```bash
-go get github.com/tranchida/gocamel@v1.0.0
+go get github.com/tranchida/gocamel@v1.1.0
 ```
 
 Les composants qui s'appuient sur des bibliothèques tierces vivent dans leurs
@@ -58,27 +58,27 @@ propres modules Go — vous ne récupérez que les dépendances de ce que vous
 utilisez réellement :
 
 ```bash
-go get github.com/tranchida/gocamel/components/kafka@v1.0.0     # segmentio/kafka-go
-go get github.com/tranchida/gocamel/components/grpc@v1.0.0      # google.golang.org/grpc
-go get github.com/tranchida/gocamel/components/redis@v1.0.0    # go-redis
-go get github.com/tranchida/gocamel/components/nats@v1.0.0     # nats.go
-go get github.com/tranchida/gocamel/components/mongodb@v1.0.0  # mongo-driver
-go get github.com/tranchida/gocamel/components/mail@v1.0.0     # SMTP/IMAP/POP3
-go get github.com/tranchida/gocamel/components/ftp@v1.0.0
-go get github.com/tranchida/gocamel/components/sftp@v1.0.0
-go get github.com/tranchida/gocamel/components/smb@v1.0.0
-go get github.com/tranchida/gocamel/components/telegram@v1.0.0
-go get github.com/tranchida/gocamel/components/webex@latest     # Cisco Webex (WebSocket Mercury + REST)
-go get github.com/tranchida/gocamel/components/openai@v1.0.0
-go get github.com/tranchida/gocamel/components/anthropic@v1.0.0
-go get github.com/tranchida/gocamel/components/ollama@v1.0.0
-go get github.com/tranchida/gocamel/components/jev@v1.0.0       # Jev (OpenRouter Decisions API)
-go get github.com/tranchida/gocamel/components/cron@v1.0.0     # robfig/cron
-go get github.com/tranchida/gocamel/components/file@v1.0.0     # watcher fsnotify
-go get github.com/tranchida/gocamel/components/stomp@v1.0.0    # go-stomp (ActiveMQ/JMS)
-go get github.com/tranchida/gocamel/dsl/yaml@latest          # DSL YAML des routes (go.yaml.in/yaml/v3)
-go get github.com/tranchida/gocamel/observability/prometheus@v1.0.0
-go get github.com/tranchida/gocamel/observability/otel@v1.0.0
+go get github.com/tranchida/gocamel/components/kafka@v1.1.0     # segmentio/kafka-go
+go get github.com/tranchida/gocamel/components/grpc@v1.1.0      # google.golang.org/grpc
+go get github.com/tranchida/gocamel/components/redis@v1.1.0    # go-redis
+go get github.com/tranchida/gocamel/components/nats@v1.1.0     # nats.go
+go get github.com/tranchida/gocamel/components/mongodb@v1.1.0  # mongo-driver
+go get github.com/tranchida/gocamel/components/mail@v1.1.0     # SMTP/IMAP/POP3
+go get github.com/tranchida/gocamel/components/ftp@v1.1.0
+go get github.com/tranchida/gocamel/components/sftp@v1.1.0
+go get github.com/tranchida/gocamel/components/smb@v1.1.0
+go get github.com/tranchida/gocamel/components/telegram@v1.1.0
+go get github.com/tranchida/gocamel/components/webex@v1.1.0     # Cisco Webex (WebSocket Mercury + REST)
+go get github.com/tranchida/gocamel/components/openai@v1.1.0
+go get github.com/tranchida/gocamel/components/anthropic@v1.1.0
+go get github.com/tranchida/gocamel/components/ollama@v1.1.0
+go get github.com/tranchida/gocamel/components/jev@v1.1.0       # Jev (OpenRouter Decisions API)
+go get github.com/tranchida/gocamel/components/cron@v1.1.0     # robfig/cron
+go get github.com/tranchida/gocamel/components/file@v1.1.0     # watcher fsnotify
+go get github.com/tranchida/gocamel/components/stomp@v1.1.0    # go-stomp (ActiveMQ/JMS)
+go get github.com/tranchida/gocamel/dsl/yaml@v1.1.0          # DSL YAML des routes (go.yaml.in/yaml/v3)
+go get github.com/tranchida/gocamel/observability/prometheus@v1.1.0
+go get github.com/tranchida/gocamel/observability/otel@v1.1.0
 ```
 
 ```go
