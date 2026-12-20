@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/3rg0n/webex-message-handler/go v0.6.17
 	github.com/stretchr/testify v1.12.1
-	github.com/tranchida/gocamel v1.0.0
+	github.com/tranchida/gocamel v1.1.0
 )
 
 require (

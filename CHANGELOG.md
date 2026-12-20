@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v1.1.0] - 2026-12-20
+
+Feature release: stdlib-only XPath 1.0 and XML Schema (XSD) validation in the core, a declarative YAML route DSL (new `dsl/yaml` module), the new Cisco Webex component (`components/webex`), and a fix for Simple predicates with operators between placeholders. No breaking change. Every component, DSL and observability module at v1.1.0 requires core v1.1.0 (`dsl/yaml` uses the new `RouteBuilder.Within`).
+
 ### Added
 
 - **XPath 1.0 (core, stdlib-only)**: `gocamel.XPath(expr, opts...)` / `CompileXPath` / `EvaluateXPath` implement `Expression` and the new `Predicate` interface (all axes except `namespace::`, predicates, operators, core function library plus `ends-with`/`upper-case`/`lower-case`, `$var` resolved from headers then properties, namespace prefixes via `XPathNamespace`, result types via `XPathResult`, header source via `XPathHeader`). Usable in `Filter(...)`, `Validate(...)`, `Choice().WhenPredicate(...)` / `WhenXPath(...)`, `SplitXPath(...)` (self-contained XML fragments) and the Simple Language (`${xpath:...}`). Parsing and evaluation are bounded by `MaxXMLDepth`, `MaxXMLNodes`, `MaxXPathExpressionLength` and `MaxXPathNodeVisits`.
