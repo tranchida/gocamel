@@ -709,3 +709,26 @@ func TestLoad_MarshalCSVAndPollEnrich(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, mock(t, ctx, "polled").MessageCount())
 }
+
+func TestLoad_CamelStylePredicates(t *testing.T) {
+	ctx := newContext(t)
+	load(t, ctx, `
+- from:
+    uri: direct:a
+    steps:
+      - choice:
+          when:
+            - simple: "${header.amount} > 100 && ${header.type} == 'order'"
+              steps:
+                - to: mock:big
+          otherwise:
+            steps:
+              - to: mock:other
+`)
+	_, err := send(t, ctx, "direct:a", "x", map[string]any{"amount": 500, "type": "order"})
+	require.NoError(t, err)
+	_, err = send(t, ctx, "direct:a", "x", map[string]any{"amount": 50, "type": "order"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, mock(t, ctx, "big").MessageCount())
+	assert.Equal(t, 1, mock(t, ctx, "other").MessageCount())
+}

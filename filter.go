@@ -22,6 +22,9 @@ func NewMessageFilter(predicate func(*Exchange) (bool, error)) *MessageFilter {
 // NewSimpleMessageFilter creates a MessageFilter whose predicate is a Simple Language expression.
 func NewSimpleMessageFilter(expression string) (*MessageFilter, error) {
 	tmpl, err := ParseSimpleTemplate(expression)
+	if err == nil {
+		err = tmpl.PredicateError()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("filter: invalid simple expression %q: %w", expression, err)
 	}

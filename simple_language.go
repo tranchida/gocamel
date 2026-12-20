@@ -53,6 +53,10 @@ type SimpleTemplate struct {
 	expression string
 	isLiteral  bool
 	parts      []templatePart
+	// predicate is the single-expression form used by EvaluateAsBool when
+	// operators sit between placeholders ("${a} == 'x'"); empty otherwise.
+	predicate    string
+	predicateErr error // why the template cannot be used as a predicate
 }
 
 type templatePart struct {
@@ -191,6 +195,7 @@ func ParseSimpleTemplate(expression string) (*SimpleTemplate, error) {
 		isLiteral:  isLiteral,
 		parts:      parts,
 	}
+	template.predicate, template.predicateErr = buildPredicate(parts, isLiteral)
 
 	cacheSimpleTemplate(expression, template)
 	return template, nil
@@ -483,45 +488,25 @@ func (t *SimpleTemplate) EvaluateAsInt(exchange *Exchange) (int, bool) {
 	return 0, false
 }
 
-// EvaluateAsBool evaluates the template and returns a boolean
+// EvaluateAsBool evaluates the template as a predicate. Operators may sit
+// inside a placeholder ("${header.a == 'x'}") or, as in Apache Camel, between
+// placeholders ("${header.a} == 'x'").
 func (t *SimpleTemplate) EvaluateAsBool(exchange *Exchange) (bool, error) {
+	if t.predicateErr != nil {
+		return false, t.predicateErr
+	}
+	if t.predicate != "" {
+		result, err := evaluateVariable(t.predicate, exchange)
+		if err != nil {
+			return false, err
+		}
+		return resultAsBool(result), nil
+	}
 	result, err := t.Evaluate(exchange)
 	if err != nil {
 		return false, err
 	}
-
-	// Handle boolean directly
-	if b, ok := result.(bool); ok {
-		return b, nil
-	}
-
-	// Convert string result to boolean
-	if s, ok := result.(string); ok {
-		s = strings.ToLower(strings.TrimSpace(s))
-		// Check for explicit boolean strings
-		if s == "true" || s == "1" || s == "yes" {
-			return true, nil
-		}
-		if s == "false" || s == "0" || s == "no" || s == "" {
-			return false, nil
-		}
-		// Try parsing as number
-		if n, err := strconv.ParseFloat(s, 64); err == nil {
-			return n != 0, nil
-		}
-		// Non-numeric, non-boolean strings are considered truthy
-		return len(s) > 0 && s != "<nil>", nil
-	}
-
-	// Handle numeric result
-	if n, ok := result.(float64); ok {
-		return n != 0, nil
-	}
-	if n, ok := result.(int); ok {
-		return n != 0, nil
-	}
-
-	return result != nil, nil
+	return resultAsBool(result), nil
 }
 
 // generateUUID generates a simple UUID v4

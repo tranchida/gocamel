@@ -46,7 +46,11 @@ func (vp *ValidateProcessor) Validate() error {
 	case Expression:
 		return nil
 	case string:
-		if _, err := ParseSimpleTemplate(p); err != nil {
+		t, err := ParseSimpleTemplate(p)
+		if err == nil {
+			err = t.PredicateError()
+		}
+		if err != nil {
 			return fmt.Errorf("validate: invalid simple expression %q: %w", p, err)
 		}
 		return nil
