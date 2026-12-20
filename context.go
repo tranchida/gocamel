@@ -58,6 +58,7 @@ func (c *CamelContext) registerStdlibComponents() {
 	c.AddComponent("sql-stored", NewSQLStoredComponent())
 	c.AddComponent("net", NewNetComponent())
 	c.AddComponent("mock", NewMockComponent())
+	c.AddComponent("validator", NewValidatorComponent())
 }
 
 // AddRoute adds a route to the context

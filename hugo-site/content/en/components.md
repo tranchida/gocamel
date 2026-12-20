@@ -92,6 +92,27 @@ pass. It returns an error while the route is started (it is allowed again after 
 
 ---
 
+### Validator
+
+Producer-only component (registered by default) validating the XML body against an XML Schema (XSD 1.0, stdlib-only).
+
+```go
+builder.From("direct:in").
+    To("validator:schemas/order.xsd").
+    To("direct:valid")
+```
+
+| Option       | Type   | Default | Description                                   |
+|--------------|--------|---------|-----------------------------------------------|
+| `headerName` | string | —       | Validate the XML held in this header instead of the body |
+
+The schema is loaded when the endpoint is created; `xs:include`/`xs:import` locations must be relative and stay inside
+the schema directory. Use `NewValidatorComponentFS(fsys)` to read schemas from an `embed.FS`. Invalid documents fail
+the exchange with `*XSDValidationError` (`errors.Is(err, gocamel.ErrSchemaValidation)`). See also `ValidateXSD` in the
+[EIP reference](../eip/#xpath-and-xml-schema).
+
+---
+
 ## File Transfer Components
 
 ### File

@@ -260,6 +260,50 @@ builder.From("direct:start").
 
 ---
 
+### XPath and XML Schema
+
+XPath 1.0 expressions (`gocamel.XPath`) implement both `Expression` and `Predicate` and work wherever a predicate is
+accepted. XSD validation fails the exchange with an `*XSDValidationError` (matching `ErrSchemaValidation` and
+`ErrValidationFailed`), so `OnException(gocamel.ErrSchemaValidation)` can route invalid documents.
+
+```go
+ns := gocamel.XPathNamespace("o", "urn:orders")
+
+builder.From("direct:orders").
+    ValidateXSD("schemas/order.xsd").                          // XSD: file, includes confined to its directory
+    Validate(gocamel.XPath("/o:order/o:total >= 0", ns)).      // XPath predicate
+    Filter(gocamel.XPath("/o:order[@status != 'draft']", ns)).
+    Choice().
+        WhenXPath("/o:order[@priority='high']", ns).To("direct:urgent").
+        WhenPredicate(gocamel.XPath("sum(//o:item/@qty) > 100", ns)).To("direct:bulk").
+        Otherwise().To("direct:standard").
+    EndChoice().
+    SplitXPath("/o:order/o:item", ns).                         // each item as a self-contained XML fragment
+        To("direct:item").
+    End()
+
+// Embedded schemas and the validator: component
+//go:embed schemas
+var schemas embed.FS
+schema, err := gocamel.LoadXSDSchemaFS(schemas, "schemas/order.xsd")
+builder.From("direct:in").ValidateXSDSchema(schema)
+ctx.AddComponent("validator", gocamel.NewValidatorComponentFS(schemas))
+builder.From("direct:in").To("validator:schemas/order.xsd?headerName=Payload")
+```
+
+| XPath option | Description |
+|---|---|
+| `XPathNamespace(prefix, uri)` / `XPathNamespaces(map)` | Prefixes usable in the expression (XPath 1.0 has no default namespace) |
+| `XPathHeader(name)` | Evaluate the XML held in a header instead of the body |
+| `XPathResult(t)` | `XPathResultAuto` (default), `String`, `Number`, `Boolean`, `Nodes` (`[]string` values), `XML` (`[]string` fragments) |
+
+Supported XSD features: elements (ref, nillable, fixed, abstract, substitution groups), named and anonymous complex
+types (sequence, choice, all, groups, occurrences, mixed, simple/complex content extension and restriction), attributes
+and attribute groups, `xs:any`/`xs:anyAttribute`, simple type restriction/list/union with every facet, all built-in
+datatypes. Not supported: identity constraints, `xs:redefine`, `xsi:type`, character class subtraction in patterns.
+
+---
+
 ### Idempotent Consumer
 
 Prevent duplicate messages from being processed.

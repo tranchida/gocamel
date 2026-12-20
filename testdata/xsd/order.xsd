@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:o="urn:gocamel:orders"
+           xmlns:c="urn:gocamel:common"
+           targetNamespace="urn:gocamel:orders"
+           elementFormDefault="qualified">
+  <xs:import namespace="urn:gocamel:common" schemaLocation="common/types.xsd"/>
+  <xs:include schemaLocation="order-items.xsd"/>
+
+  <xs:element name="order" type="o:OrderType"/>
+
+  <xs:complexType name="OrderType">
+    <xs:sequence>
+      <xs:element name="customer" type="xs:string"/>
+      <xs:element name="email" type="c:Email" minOccurs="0"/>
+      <xs:element ref="o:item" maxOccurs="unbounded"/>
+      <xs:element name="total" type="c:Amount"/>
+    </xs:sequence>
+    <xs:attribute name="id" type="xs:positiveInteger" use="required"/>
+    <xs:attribute name="priority" type="o:Priority" default="normal"/>
+  </xs:complexType>
+
+  <xs:simpleType name="Priority">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="low"/>
+      <xs:enumeration value="normal"/>
+      <xs:enumeration value="high"/>
+    </xs:restriction>
+  </xs:simpleType>
+</xs:schema>

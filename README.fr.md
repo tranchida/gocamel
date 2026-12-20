@@ -31,6 +31,7 @@ Go. Elle fournit un puissant DSL pour créer des routes d'intégration connectan
 - 🚑 **Gestion des Erreurs** - `ErrorHandler` de route, Dead Letter Channel, Do-Try-Catch et gestionnaires `OnException`
   par type d'erreur (correspondance `errors.Is`/`errors.As`, redelivery avec backoff, `Handled`/`Continued`)
 - 📝 **Simple Language & JSONPath** - Expressions dynamiques (`${body}`, `${header.name}`, `${jsonpath:$.path}`, fonctions)
+- 🧭 **XPath 1.0 & XML Schema (XSD)** - Prédicats XPath sans dépendance pour Choice/Filter/Split/Validate (`${xpath:...}`) et validation XSD (`ValidateXSD`, composant `validator:`)
 - 🔌 **Composants Multiples** - HTTP, File, FTP, SFTP, SMB, Mail, SQL, Telegram, OpenAI, Cron, Redis, NATS, Go Channel (chan), TCP/UDP (net), etc.
 - 🛠️ **API REST de Management** - Monitoring et contrôle inspiré de JMX
 - 🔒 **Utilitaires de Sécurité** - Protection contre les traversées de répertoire, prévention des injections SQL,
@@ -44,7 +45,7 @@ Go **1.27.0 ou ultérieur** est requis pour le cœur, les composants et les exem
 
 Le module core (moteur de routage, EIPs, Simple Language et tous les
 composants sans dépendance externe : direct, seda, chan, timer, http, exec,
-template, sql, sql-stored, net, mock) n'a **aucune dépendance externe à l'exécution** et se compile sans
+template, sql, sql-stored, net, mock, validator, ainsi que XPath et XSD) n'a **aucune dépendance externe à l'exécution** et se compile sans
 CGO (les tests utilisent le driver pure-Go `modernc.org/sqlite`) :
 
 ```bash
@@ -187,6 +188,7 @@ builder.From("direct:start").
 | **Template**   | Templates Go natifs            |
 | **Exec**       | Exécution commandes système    |
 | **Mock**       | Endpoint de test qui enregistre les échanges, avec attentes et substitution d'endpoints via `Route.AdviceWith` |
+| **Validator**  | Validation XML Schema (XSD) du corps ou d'un en-tête (`validator:schemas/order.xsd`) |
 
 ## 🧾 Data Formats
 
@@ -206,6 +208,29 @@ brut du fichier ; une archive multi-entrées produit une `map[string][]byte`.
 Au marshal, un body `[]byte`/`string` devient une entrée unique (nommée d'après
 le header `CamelFileName` le cas échéant), et une `map[string][]byte` ou des
 `ZipFiles` / `TarGzFiles` deviennent plusieurs entrées.
+
+## 🧭 XPath & XML Schema (XSD)
+
+Le core embarque un moteur XPath 1.0 et un validateur XSD 1.0 écrits avec la seule bibliothèque standard (ni CGO, ni libxml2).
+
+```go
+ns := gocamel.XPathNamespace("o", "urn:orders")
+
+builder.From("direct:orders").
+    ValidateXSD("schemas/order.xsd").                    // ou To("validator:schemas/order.xsd")
+    Filter(gocamel.XPath("/o:order[o:total > 0]", ns)).  // tout gocamel.Predicate
+    Choice().
+        WhenXPath("/o:order[@priority='high']", ns).To("direct:urgent").
+        When("${xpath:count(//item) > 10}").To("direct:bulk").
+        Otherwise().To("direct:standard").
+    EndChoice().
+    SplitXPath("/o:order/o:item", ns).                   // un fragment XML par item
+        To("direct:item").
+    End()
+```
+
+- **XPath** : tous les axes XPath 1.0 (sauf `namespace::`), prédicats, opérateurs et fonctions de base (plus `ends-with`, `upper-case`, `lower-case`) ; les variables `$nom` sont résolues sur les en-têtes puis les propriétés de l'échange ; type de résultat via `XPathResult(...)` ; `XPathHeader(nom)` évalue un en-tête. Bornes : `MaxXMLDepth`, `MaxXMLNodes`, `MaxXPathNodeVisits`.
+- **XSD** : éléments, types complexes/simples, sequence/choice/all, groupes, extension/restriction, wildcards, groupes de substitution, nillable, fixed, tous les types prédéfinis et facettes, `xs:include`/`xs:import` locaux (confinés au répertoire du schéma, ou un `fs.FS` comme `embed.FS` via `LoadXSDSchemaFS`). Un échec renvoie `*XSDValidationError` (ligne, chemin, message par problème) qui correspond à `ErrSchemaValidation` et `ErrValidationFailed`. Non supportés : contraintes d'identité (`xs:key`/`xs:unique`/`xs:keyref`), `xs:redefine`, `xsi:type`.
 
 ## 🔒 Sécurité
 
