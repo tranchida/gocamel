@@ -553,7 +553,9 @@ func resolveExistingPrefix(path string) (string, error) {
 // exist, exists is false with a nil error. Symlinks are resolved and dangling
 // symlinks are rejected.
 func resolveExistingStep(candidate string) (resolved string, exists bool, isDir bool, err error) {
-	fi, err := os.Lstat(candidate)
+	// Lstat only reads metadata: inspecting the untrusted candidate is how the
+	// confinement check decides whether it may be used at all.
+	fi, err := os.Lstat(candidate) // #nosec G703 -- path validator: read-only metadata probe of the path under check
 	if err != nil {
 		if os.IsNotExist(err) {
 			return candidate, false, false, nil
@@ -570,7 +572,7 @@ func resolveExistingStep(candidate string) (resolved string, exists bool, isDir 
 		}
 		return "", false, false, err
 	}
-	tfi, err := os.Stat(target)
+	tfi, err := os.Stat(target) // #nosec G703 -- path validator: read-only metadata probe of the resolved symlink target
 	if err != nil {
 		return "", false, false, err
 	}
