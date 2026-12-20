@@ -31,6 +31,12 @@ func NewChoiceProcessor() *ChoiceProcessor {
 // When adds a new condition with a processor
 func (cp *ChoiceProcessor) When(expression string, processor Processor) *ChoiceProcessor {
 	template, err := ParseSimpleTemplate(expression)
+	if err == nil {
+		err = template.PredicateError()
+	}
+	if err != nil {
+		template = nil
+	}
 	cp.whens = append(cp.whens, &WhenClause{
 		Expression: expression,
 		template:   template,
@@ -215,7 +221,11 @@ func (cb *ChoiceBuilder) recordErr(err error) {
 // When adds a When condition to the Choice
 func (cb *ChoiceBuilder) When(expression string) *ChoiceBuilder {
 	cb.finalizeActiveWhen()
-	if _, err := ParseSimpleTemplate(expression); err != nil {
+	t, err := ParseSimpleTemplate(expression)
+	if err == nil {
+		err = t.PredicateError()
+	}
+	if err != nil {
 		cb.recordErr(fmt.Errorf("choice When: failed to parse %q: %w", expression, err))
 		return cb
 	}

@@ -20,6 +20,7 @@ use (
 	./components/stomp
 	./components/telegram
 	./components/webex
+	./dsl/yaml
 	./examples
 	./observability/otel
 	./observability/prometheus

@@ -1,0 +1,17 @@
+# Example used in README.md / README.fr.md.
+- route:
+    id: orders
+    from:
+      uri: direct:orders
+      steps:
+        - unmarshal:
+            json: {}
+        - choice:
+            when:
+              - simple: "${body['priority'] == 'high'}"
+                steps:
+                  - to: direct:express
+            otherwise:
+              steps:
+                - log: "standard order ${body['id']}"
+                - to: direct:standard

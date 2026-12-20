@@ -108,6 +108,47 @@ func (b *RouteBuilder) ProcessFunc(f func(*Exchange) error) *RouteBuilder {
 	return b
 }
 
+// Within runs fn with a child RouteBuilder whose steps are appended to
+// container instead of the current one. The child shares this builder's
+// CamelContext and route (so endpoints added with To are started and stopped
+// with the route), and any construction error it records is adopted by this
+// builder and surfaced by Build().
+//
+// Within is the generic building block behind nested EIP blocks. It lets
+// declarative front-ends, such as the YAML route DSL, fill any processor
+// container (Pipeline, Splitter, LoopProcessor, Multicast, ...) with the full
+// fluent DSL. Note that Within does not add container to the route: add it
+// first (or wrap it in another processor) if it must be executed.
+//
+// Example:
+//
+//	p := gocamel.NewPipeline()
+//	choice := gocamel.NewChoiceProcessor().When("${header.vip == 'yes'}", p)
+//	rb.Process(choice).Within(p, func(sub *gocamel.RouteBuilder) {
+//	    sub.SetHeader("priority", "high").To("direct:vip")
+//	})
+func (b *RouteBuilder) Within(container ProcessorContainer, fn func(*RouteBuilder)) *RouteBuilder {
+	if b == nil {
+		return nil
+	}
+	if isNilValue(container) {
+		b.recordErr(fmt.Errorf("Within: container must not be nil"))
+		return b
+	}
+	if fn == nil {
+		b.recordErr(fmt.Errorf("Within: function must not be nil"))
+		return b
+	}
+	child := &RouteBuilder{
+		context:   b.context,
+		route:     b.route,
+		container: container,
+	}
+	fn(child)
+	b.adoptErr(child)
+	return b
+}
+
 // SetBody sets the output message body.
 func (b *RouteBuilder) SetBody(body interface{}) *RouteBuilder {
 	b.container.AddProcessor(setBodyProcessor(body))

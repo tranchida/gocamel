@@ -131,6 +131,11 @@ extract parts of the filename, path, size, etc.
 | `||`     | Logical OR       | `a > 5 || b == 'y'`      |
 | `!`      | Logical NOT      | `${!header.disabled}`    |
 
+In predicates (Filter, Choice `When`, Validate), operators can sit inside a placeholder (`${header.count > 10}`) or,
+as in Apache Camel, between placeholders (`${header.count} > 10`, `${header.a} == ${header.b}`). Both forms compare
+typed values. A placeholder inside a quoted literal (`${header.a} == '${header.b}'`) is rejected at build time:
+compare the placeholders directly.
+
 Simple Language uses a recursive-descent parser with a quote-aware `${...}` scanner. Comparisons use exact numeric/type semantics (no string-to-float type juggling on `==`/`!=`), and `file:size` / `file:length` preserve `int64` precision.
 
 ## Null-safe Navigation

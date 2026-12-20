@@ -132,6 +132,12 @@ pour extraire des parties du nom de fichier, du chemin, de la taille, etc.
 | `||`      | OU logique          | `a > 5 || b == 'y'`      |
 | `!`       | NON logique         | `${!header.disabled}`    |
 
+Dans les prédicats (Filter, `When` de Choice, Validate), les opérateurs peuvent être placés dans un placeholder
+(`${header.count > 10}`) ou, comme dans Apache Camel, entre les placeholders (`${header.count} > 10`,
+`${header.a} == ${header.b}`). Les deux formes comparent des valeurs typées. Un placeholder dans un littéral entre
+guillemets (`${header.a} == '${header.b}'`) est rejeté à la construction de la route : comparez directement les
+placeholders.
+
 Simple Language utilise un analyseur récursif descendant avec un scanner `${...}` sensible aux guillemets. Les comparaisons appliquent une sémantique numérique/typée exacte (sans conversion flottante implicite sur `==`/`!=` entre chaînes et nombres), et `file:size` / `file:length` conservent la précision `int64`.
 
 ## Navigation Null-safe

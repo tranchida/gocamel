@@ -1,0 +1,12 @@
+# Two YAML documents in one file.
+- route:
+    id: first
+    from:
+      uri: direct:first
+      steps:
+        - to: mock:first
+---
+- from:
+    uri: direct:second
+    steps:
+      - to: mock:second
