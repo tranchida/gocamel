@@ -73,6 +73,32 @@ builder.From("direct:orders").
 
 JSONPath prend en charge les sélecteurs entre crochets sensibles aux guillemets, les tranches négatives et la descente récursive `$..[...]` / `$..*`, tout en protégeant contre les cycles et dénis de service combinatoires (profondeur max `1000`, résultats max `100_000`, visites de nœuds max `1_000_000`).
 
+## XPath Language
+
+`${xpath:...}` évalue une expression XPath 1.0 sur le corps XML (moteur sans dépendance, voir [EIP](../eip/#xpath-et-xml-schema)).
+Une expression non quotée se termine au premier espace hors crochets et parenthèses : une comparaison peut donc la suivre
+dans le même `${...}` ; quotez l'expression (`'...'` ou `"..."`) pour y utiliser des espaces.
+
+| Fonction | Description | Exemple |
+|---|---|---|
+| `${xpath:/chemin}` | Requête sur le corps XML | `${xpath:/order/customer}` |
+| `${xpath:'expr avec espaces'}` | Expression quotée | `${xpath:'count(//item[@qty > 1])'}` |
+| `${xpath:header.nom:/chemin}` | Requête sur le XML d'un en-tête | `${xpath:header.Payload:/order/@id}` |
+
+```go
+builder.From("direct:orders").
+    Choice().
+        When("${xpath:/order/total > 1000}").
+            To("direct:high-value").
+        Otherwise().
+            To("direct:standard").
+    EndChoice()
+```
+
+Un node-set renvoie la valeur textuelle de son nœud (un nœud), un `[]string` (plusieurs) ou `nil` (aucun) ; les
+nombres sont des `float64`. Les variables (`$nom`) sont résolues sur les en-têtes puis les propriétés de l'échange.
+Utilisez `gocamel.XPath(...)` avec `XPathNamespace(prefixe, uri)` pour les documents avec namespaces.
+
 ---
 
 ## File Language

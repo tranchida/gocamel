@@ -93,6 +93,27 @@ démarrée (il est de nouveau autorisé après `Stop()`).
 
 ---
 
+### Validator
+
+Composant producteur uniquement (enregistré par défaut) qui valide le corps XML selon un XML Schema (XSD 1.0, sans dépendance).
+
+```go
+builder.From("direct:in").
+    To("validator:schemas/order.xsd").
+    To("direct:valid")
+```
+
+| Option       | Type   | Défaut | Description                                   |
+|--------------|--------|--------|-----------------------------------------------|
+| `headerName` | string | —      | Valide le XML de cet en-tête au lieu du corps |
+
+Le schéma est chargé à la création de l'endpoint ; les `schemaLocation` de `xs:include`/`xs:import` doivent être
+relatives et rester dans le répertoire du schéma. `NewValidatorComponentFS(fsys)` lit les schémas depuis un `embed.FS`.
+Un document invalide fait échouer l'échange avec `*XSDValidationError` (`errors.Is(err, gocamel.ErrSchemaValidation)`).
+Voir aussi `ValidateXSD` dans la [référence EIP](../eip/#xpath-et-xml-schema).
+
+---
+
 ## Composants de Transfert de Fichiers
 
 ### File

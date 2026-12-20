@@ -31,6 +31,7 @@ provides a powerful DSL for creating integration routes to connect different sys
 - 🚑 **Error Handling** - Route `ErrorHandler`, Dead Letter Channel, Do-Try-Catch and `OnException` per-error-type
   handlers (`errors.Is`/`errors.As` matching, redelivery with backoff, `Handled`/`Continued`)
 - 📝 **Simple Language & JSONPath** - Dynamic expressions (`${body}`, `${header.name}`, `${jsonpath:$.path}`, functions)
+- 🧭 **XPath 1.0 & XML Schema (XSD)** - Stdlib-only XPath predicates for Choice/Filter/Split/Validate (`${xpath:...}`) and XSD validation (`ValidateXSD`, `validator:` component)
 - 🔌 **Multiple Components** - HTTP, File, FTP, SFTP, SMB, Mail, SQL, Telegram, OpenAI, Cron, Redis, NATS, Go Channel (chan), TCP/UDP (net), etc.
 - 🛠️ **REST Management API** - JMX-like monitoring and control
 - 🔒 **Security Utilities** - Path traversal protection, SQL injection prevention, input sanitization
@@ -42,7 +43,7 @@ Release **v1.0.0** is the first stable release of GoCamel, following a full secu
 Go **1.27.0 or later** is required for the core, components and examples. The workspace and `.go-version` default to Go 1.27.0.
 
 The core module (routing engine, EIPs, Simple Language and all stdlib-only
-components: direct, seda, chan, timer, http, exec, template, sql, sql-stored, net, mock) has **zero
+components: direct, seda, chan, timer, http, exec, template, sql, sql-stored, net, mock, validator, plus XPath and XSD) has **zero
 external runtime dependencies** and builds without CGO (tests use the pure-Go
 `modernc.org/sqlite` driver):
 
@@ -185,6 +186,7 @@ EndChoice()
 | **Template**   | Go template processing        |
 | **Exec**       | System command execution      |
 | **Mock**       | Test endpoint recording exchanges, with expectations and `Route.AdviceWith` endpoint substitution |
+| **Validator**  | XML Schema (XSD) validation of the body or a header (`validator:schemas/order.xsd`) |
 
 ## 🧾 Data Formats
 
@@ -204,6 +206,29 @@ multi-entry archive unmarshals to `map[string][]byte`. While marshalling, a
 single `[]byte`/`string` body becomes one entry (named after the
 `CamelFileName` header when present), and `map[string][]byte` or `ZipFiles` /
 `TarGzFiles` become multiple entries.
+
+## 🧭 XPath & XML Schema (XSD)
+
+The core ships a stdlib-only XPath 1.0 engine and XSD 1.0 validator (no CGO, no libxml2).
+
+```go
+ns := gocamel.XPathNamespace("o", "urn:orders")
+
+builder.From("direct:orders").
+    ValidateXSD("schemas/order.xsd").                    // or To("validator:schemas/order.xsd")
+    Filter(gocamel.XPath("/o:order[o:total > 0]", ns)).  // any gocamel.Predicate
+    Choice().
+        WhenXPath("/o:order[@priority='high']", ns).To("direct:urgent").
+        When("${xpath:count(//item) > 10}").To("direct:bulk").
+        Otherwise().To("direct:standard").
+    EndChoice().
+    SplitXPath("/o:order/o:item", ns).                   // one XML fragment per item
+        To("direct:item").
+    End()
+```
+
+- **XPath**: all XPath 1.0 axes (except `namespace::`), predicates, operators and core functions (plus `ends-with`, `upper-case`, `lower-case`); `$name` variables resolve to headers then exchange properties; result types via `XPathResult(...)`; `XPathHeader(name)` evaluates a header. Bounded by `MaxXMLDepth`, `MaxXMLNodes`, `MaxXPathNodeVisits`.
+- **XSD**: elements, complex/simple types, sequence/choice/all, groups, extension/restriction, wildcards, substitution groups, nillable, fixed, all built-in datatypes and facets, local `xs:include`/`xs:import` (confined to the schema directory, or an `fs.FS` such as `embed.FS` with `LoadXSDSchemaFS`). Failures return `*XSDValidationError` (line, path, message per issue) matching `ErrSchemaValidation` and `ErrValidationFailed`. Not supported: identity constraints (`xs:key`/`xs:unique`/`xs:keyref`), `xs:redefine`, `xsi:type`.
 
 ## 🔒 Security
 

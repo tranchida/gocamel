@@ -503,6 +503,51 @@ builder.From("direct:start").
 
 ---
 
+## XPath et XML Schema
+
+Les expressions XPath 1.0 (`gocamel.XPath`) implémentent `Expression` et `Predicate` et s'utilisent partout où un
+prédicat est accepté. La validation XSD fait échouer l'échange avec une `*XSDValidationError` (qui correspond à
+`ErrSchemaValidation` et `ErrValidationFailed`) : `OnException(gocamel.ErrSchemaValidation)` peut router les documents invalides.
+
+```go
+ns := gocamel.XPathNamespace("o", "urn:orders")
+
+builder.From("direct:orders").
+    ValidateXSD("schemas/order.xsd").                          // XSD : fichier, includes confinés à son répertoire
+    Validate(gocamel.XPath("/o:order/o:total >= 0", ns)).      // prédicat XPath
+    Filter(gocamel.XPath("/o:order[@status != 'draft']", ns)).
+    Choice().
+        WhenXPath("/o:order[@priority='high']", ns).To("direct:urgent").
+        WhenPredicate(gocamel.XPath("sum(//o:item/@qty) > 100", ns)).To("direct:bulk").
+        Otherwise().To("direct:standard").
+    EndChoice().
+    SplitXPath("/o:order/o:item", ns).                         // chaque item en fragment XML autonome
+        To("direct:item").
+    End()
+
+// Schémas embarqués et composant validator:
+//go:embed schemas
+var schemas embed.FS
+schema, err := gocamel.LoadXSDSchemaFS(schemas, "schemas/order.xsd")
+builder.From("direct:in").ValidateXSDSchema(schema)
+ctx.AddComponent("validator", gocamel.NewValidatorComponentFS(schemas))
+builder.From("direct:in").To("validator:schemas/order.xsd?headerName=Payload")
+```
+
+| Option XPath | Description |
+|---|---|
+| `XPathNamespace(prefixe, uri)` / `XPathNamespaces(map)` | Préfixes utilisables dans l'expression (XPath 1.0 n'a pas de namespace par défaut) |
+| `XPathHeader(nom)` | Évalue le XML d'un en-tête au lieu du corps |
+| `XPathResult(t)` | `XPathResultAuto` (défaut), `String`, `Number`, `Boolean`, `Nodes` (valeurs `[]string`), `XML` (fragments `[]string`) |
+
+Fonctionnalités XSD supportées : éléments (ref, nillable, fixed, abstract, groupes de substitution), types complexes
+nommés et anonymes (sequence, choice, all, groupes, occurrences, mixed, extension et restriction de contenu simple ou
+complexe), attributs et groupes d'attributs, `xs:any`/`xs:anyAttribute`, restriction/list/union de types simples avec
+toutes les facettes, tous les types prédéfinis. Non supportés : contraintes d'identité, `xs:redefine`, `xsi:type`,
+soustraction de classes de caractères dans les patterns.
+
+---
+
 ## Idempotent Consumer
 
 Empêche le traitement de messages en double.

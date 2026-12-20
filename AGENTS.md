@@ -71,7 +71,7 @@ gocamel/
    - Allowed exceptions in root `go.mod`: `github.com/stretchr/testify` and `modernc.org/sqlite` (pure-Go SQLite driver used in tests, **no CGO required**).
    - **NEVER** add third-party libraries to the root `go.mod` for optional components or formats.
 2. **Component Isolation**: Any component requiring an external package **must** live in `components/<name>/` with its own independent `go.mod` referencing `github.com/tranchida/gocamel`.
-3. **Stdlib-only Components**: Reside directly in the core root module: `direct`, `seda`, `chan`, `timer`, `http`, `exec`, `template`, `sql`, `sql-stored`, `net` (TCP/UDP).
+3. **Stdlib-only Components**: Reside directly in the core root module: `direct`, `seda`, `chan`, `timer`, `http`, `exec`, `template`, `sql`, `sql-stored`, `net` (TCP/UDP), `mock`, `validator` (XSD).
 
 ---
 

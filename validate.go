@@ -16,7 +16,8 @@ type ValidateProcessor struct {
 }
 
 // NewValidateProcessor creates a new ValidateProcessor with the given predicate.
-// The predicate can be a Simple string expression, an Expression, or a func(*Exchange) bool.
+// The predicate can be a Simple string expression, a Predicate (such as an
+// XPathExpression), an Expression, or a func(*Exchange) bool.
 func NewValidateProcessor(predicate any) *ValidateProcessor {
 	vp := &ValidateProcessor{predicate: predicate}
 	if exprStr, ok := predicate.(string); ok {
@@ -34,6 +35,13 @@ func (vp *ValidateProcessor) Validate() error {
 	}
 	switch p := vp.predicate.(type) {
 	case func(*Exchange) bool:
+		return nil
+	case Predicate:
+		if v, ok := p.(Validator); ok {
+			if err := v.Validate(); err != nil {
+				return fmt.Errorf("validate: %w", err)
+			}
+		}
 		return nil
 	case Expression:
 		return nil
@@ -62,6 +70,8 @@ func (vp *ValidateProcessor) Process(exchange *Exchange) error {
 	switch p := vp.predicate.(type) {
 	case func(*Exchange) bool:
 		valid = p(exchange)
+	case Predicate:
+		valid, evalErr = p.Matches(exchange)
 	case Expression:
 		val, err := p.Evaluate(exchange)
 		if err != nil {

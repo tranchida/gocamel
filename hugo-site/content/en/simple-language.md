@@ -72,6 +72,32 @@ builder.From("direct:orders").
 
 JSONPath supports quote-aware bracket selectors, negative slices, and `$..[...]` / `$..*` recursive descent, while guarding against cycles and combinatorial DoS (max depth `1000`, max results `100_000`, max node visits `1_000_000`).
 
+## XPath Language
+
+`${xpath:...}` evaluates an XPath 1.0 expression against the XML body (stdlib-only engine, see [EIP](../eip/#xpath-and-xml-schema)).
+An unquoted expression ends at the first space outside brackets and parentheses, so comparisons can follow it inside the
+same `${...}`; quote the expression (`'...'` or `"..."`) to use spaces inside it.
+
+| Function | Description | Example |
+|---|---|---|
+| `${xpath:/path}` | Query the XML body | `${xpath:/order/customer}` |
+| `${xpath:'expr with spaces'}` | Quoted expression | `${xpath:'count(//item[@qty > 1])'}` |
+| `${xpath:header.name:/path}` | Query the XML held in a header | `${xpath:header.Payload:/order/@id}` |
+
+```go
+builder.From("direct:orders").
+    Choice().
+        When("${xpath:/order/total > 1000}").
+            To("direct:high-value").
+        Otherwise().
+            To("direct:standard").
+    EndChoice()
+```
+
+A node-set returns the string-value of its node (one node), a `[]string` (several) or `nil` (none); numbers are
+`float64`. Variables (`$name`) resolve to headers, then exchange properties. Use `gocamel.XPath(...)` with
+`XPathNamespace(prefix, uri)` for namespaced documents.
+
 ---
 
 ## File Language

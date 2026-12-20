@@ -25,6 +25,7 @@ const (
 	tokFile
 	tokBase64Prefix
 	tokJSONPath
+	tokXPath
 	tokDot
 	tokNullSafe
 	tokDotDot
@@ -305,6 +306,16 @@ func tokenizeSimpleExpr(expr string) ([]simpleToken, error) {
 		}
 		if strings.HasPrefix(expr[i:], "base64:") {
 			tok, nextIdx, err := scanBase64PrefixToken(expr, i)
+			if err != nil {
+				return nil, err
+			}
+			tokens = append(tokens, tok)
+			prevKind = tok.kind
+			i = nextIdx
+			continue
+		}
+		if strings.HasPrefix(expr[i:], "xpath:") {
+			tok, nextIdx, err := scanXPathToken(expr, i)
 			if err != nil {
 				return nil, err
 			}
@@ -655,6 +666,89 @@ func scanJSONPathToken(expr string, start int) (simpleToken, int, error) {
 	}, j, nil
 }
 
+// scanXPathToken scans a ${xpath:...} call. The expression is either quoted
+// ('...' or "...", backslash escapes the quote) and may then contain spaces,
+// or unquoted and ends at the first whitespace outside brackets, parentheses
+// and string literals. An optional header.<name>: prefix selects a header.
+func scanXPathToken(expr string, start int) (simpleToken, int, error) {
+	j := start + len("xpath:")
+	paramStart := j
+	n := len(expr)
+
+	if strings.HasPrefix(expr[j:], "header.") {
+		k := j + len("header.")
+		for k < n && (isMemberStartByte(expr[k]) || expr[k] == '.' || expr[k] == '-') {
+			k++
+		}
+		if k < n && expr[k] == ':' {
+			j = k + 1
+		}
+	}
+
+	if j < n && (expr[j] == '\'' || expr[j] == '"') {
+		q := expr[j]
+		j++
+		closed := false
+		for j < n {
+			if expr[j] == '\\' && j+1 < n {
+				j += 2
+				continue
+			}
+			if expr[j] == q {
+				j++
+				closed = true
+				break
+			}
+			j++
+		}
+		if !closed {
+			return simpleToken{}, 0, fmt.Errorf("unclosed quote in xpath at position %d", start)
+		}
+	} else {
+		depth := 0
+		var quote byte
+		for j < n {
+			ch := expr[j]
+			if quote != 0 {
+				if ch == quote {
+					quote = 0
+				}
+				j++
+				continue
+			}
+			switch ch {
+			case '\'', '"':
+				quote = ch
+			case '[', '(':
+				depth++
+			case ']', ')':
+				if depth == 0 {
+					goto done
+				}
+				depth--
+			case ' ', '\t', '\n', '\r':
+				if depth == 0 {
+					goto done
+				}
+			}
+			j++
+		}
+	done:
+		if quote != 0 || depth != 0 {
+			return simpleToken{}, 0, fmt.Errorf("unclosed bracket or quote in xpath at position %d", start)
+		}
+	}
+
+	param := strings.TrimSpace(expr[paramStart:j])
+	return simpleToken{
+		kind:  tokXPath,
+		text:  param,
+		raw:   expr[start:j],
+		start: start,
+		end:   j,
+	}, j, nil
+}
+
 // ==================== AST & RECURSIVE-DESCENT PARSER ====================
 
 type simpleNode interface {
@@ -733,6 +827,11 @@ type base64Node struct {
 type jsonpathNode struct {
 	nodeSpan
 	param string
+}
+
+type xpathNode struct {
+	nodeSpan
+	expr *XPathExpression
 }
 
 type propAccessNode struct {
@@ -1485,6 +1584,14 @@ func (p *simpleParser) parsePrimary() (simpleNode, error) {
 		p.consume()
 		return &jsonpathNode{nodeSpan: nodeSpan{tok.start, tok.end}, param: tok.text}, nil
 
+	case tokXPath:
+		p.consume()
+		x, err := compileSimpleXPath(tok.text)
+		if err != nil {
+			return nil, err
+		}
+		return &xpathNode{nodeSpan: nodeSpan{tok.start, tok.end}, expr: x}, nil
+
 	case tokIdent:
 		p.consume()
 		switch tok.text {
@@ -1724,6 +1831,12 @@ func evalSimpleNode(node simpleNode, exchange *Exchange, sliceState *bracketSlic
 
 	case *base64Node:
 		return evaluateBase64Function(n.cmd, n.targetSrc, exchange)
+
+	case *xpathNode:
+		if exchange == nil {
+			return nil, fmt.Errorf("exchange cannot be nil")
+		}
+		return n.expr.Evaluate(exchange)
 
 	case *jsonpathNode:
 		if exchange == nil {

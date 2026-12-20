@@ -16,7 +16,8 @@ type ChoiceProcessor struct {
 type WhenClause struct {
 	Expression string
 	template   *SimpleTemplate
-	parseErr   error // set when the expression failed to parse; template is nil
+	parseErr   error     // set when the expression failed to parse; template is nil
+	predicate  Predicate // when set, used instead of template
 	processor  Processor
 }
 
@@ -36,6 +37,22 @@ func (cp *ChoiceProcessor) When(expression string, processor Processor) *ChoiceP
 		parseErr:   err,
 		processor:  processor,
 	})
+	return cp
+}
+
+// WhenPredicate adds a new condition evaluated by a Predicate (for example an
+// XPathExpression) with a processor.
+func (cp *ChoiceProcessor) WhenPredicate(predicate Predicate, processor Processor) *ChoiceProcessor {
+	clause := &WhenClause{predicate: predicate, processor: processor}
+	if isNilValue(predicate) {
+		clause.parseErr = fmt.Errorf("predicate must not be nil")
+	} else {
+		clause.Expression = fmt.Sprint(predicate)
+		if v, ok := predicate.(Validator); ok {
+			clause.parseErr = v.Validate()
+		}
+	}
+	cp.whens = append(cp.whens, clause)
 	return cp
 }
 
@@ -93,7 +110,13 @@ func (cp *ChoiceProcessor) Process(exchange *Exchange) error { // Evaluate When 
 		}
 
 		// Evaluate condition
-		result, err := when.template.EvaluateAsBool(exchange)
+		var result bool
+		var err error
+		if when.predicate != nil {
+			result, err = when.predicate.Matches(exchange)
+		} else {
+			result, err = when.template.EvaluateAsBool(exchange)
+		}
 		if err != nil {
 			return fmt.Errorf("failed to evaluate when expression '%s': %w", when.Expression, err)
 		}
@@ -147,6 +170,7 @@ type ChoiceBuilder struct {
 	routeBuilder        *RouteBuilder
 	choice              *ChoiceProcessor
 	activeExpression    string
+	activePredicate     Predicate // set when the active When clause uses a Predicate
 	activeProcessors    []Processor
 	otherwiseProcessors []Processor
 	err                 error // accumulated during DSL construction, surfaced at EndChoice().
@@ -167,8 +191,13 @@ func (b *RouteBuilder) Choice() *ChoiceBuilder {
 // finalizeActiveWhen finalizes the currently building When clause
 func (cb *ChoiceBuilder) finalizeActiveWhen() {
 	if cb.activeExpression != "" {
-		cb.choice.When(cb.activeExpression, &compositeProcessor{processors: cb.activeProcessors})
+		if cb.activePredicate != nil {
+			cb.choice.WhenPredicate(cb.activePredicate, &compositeProcessor{processors: cb.activeProcessors})
+		} else {
+			cb.choice.When(cb.activeExpression, &compositeProcessor{processors: cb.activeProcessors})
+		}
 		cb.activeExpression = ""
+		cb.activePredicate = nil
 		cb.activeProcessors = make([]Processor, 0)
 	}
 }
@@ -193,6 +222,39 @@ func (cb *ChoiceBuilder) When(expression string) *ChoiceBuilder {
 	cb.activeExpression = expression
 	cb.activeProcessors = make([]Processor, 0)
 	return cb
+}
+
+// WhenPredicate adds a When condition evaluated by a Predicate, such as an
+// XPathExpression:
+//
+//	Choice().
+//	    WhenPredicate(gocamel.XPath("/order[@type='gold']")).To("direct:gold").
+//	    Otherwise().To("direct:standard").
+//	EndChoice()
+func (cb *ChoiceBuilder) WhenPredicate(predicate Predicate) *ChoiceBuilder {
+	cb.finalizeActiveWhen()
+	if isNilValue(predicate) {
+		cb.recordErr(fmt.Errorf("choice WhenPredicate: predicate must not be nil"))
+		return cb
+	}
+	if v, ok := predicate.(Validator); ok {
+		if err := v.Validate(); err != nil {
+			cb.recordErr(fmt.Errorf("choice WhenPredicate: %w", err))
+			return cb
+		}
+	}
+	cb.activePredicate = predicate
+	cb.activeExpression = fmt.Sprint(predicate)
+	if cb.activeExpression == "" {
+		cb.activeExpression = "<predicate>"
+	}
+	cb.activeProcessors = make([]Processor, 0)
+	return cb
+}
+
+// WhenXPath is shorthand for WhenPredicate(XPath(expr, opts...)).
+func (cb *ChoiceBuilder) WhenXPath(expr string, opts ...XPathOption) *ChoiceBuilder {
+	return cb.WhenPredicate(XPath(expr, opts...))
 }
 
 // Process adds a processor to the current When clause

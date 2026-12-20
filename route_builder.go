@@ -482,6 +482,13 @@ func (b *RouteBuilder) Stop() *RouteBuilder {
 //	    To("direct:nonEmpty").
 //	    Build()
 //
+//	// XPath (any Predicate)
+//	route, _ := ctx.CreateRouteBuilder().
+//	    From("direct:start").
+//	    Filter(gocamel.XPath("/order[@type='priority']")).
+//	    To("direct:priority").
+//	    Build()
+//
 //	// Simple Language
 //	route, _ := ctx.CreateRouteBuilder().
 //	    From("direct:start").
@@ -496,6 +503,18 @@ func (b *RouteBuilder) Filter(expression any) *RouteBuilder {
 			return b
 		}
 		b.container.AddProcessor(NewMessageFilter(expr))
+	case Predicate:
+		if isNilValue(expr) {
+			b.recordErr(fmt.Errorf("Filter: predicate must not be nil"))
+			return b
+		}
+		if v, ok := expr.(Validator); ok {
+			if err := v.Validate(); err != nil {
+				b.recordErr(fmt.Errorf("Filter: %w", err))
+				return b
+			}
+		}
+		b.container.AddProcessor(NewMessageFilter(expr.Matches))
 	case string:
 		f, err := NewSimpleMessageFilter(expr)
 		if err != nil {
@@ -504,7 +523,7 @@ func (b *RouteBuilder) Filter(expression any) *RouteBuilder {
 		}
 		b.container.AddProcessor(f)
 	default:
-		b.recordErr(fmt.Errorf("Filter: unsupported expression type %T (want func(*Exchange)(bool,error) or string)", expression))
+		b.recordErr(fmt.Errorf("Filter: unsupported expression type %T (want func(*Exchange)(bool,error), Predicate or string)", expression))
 	}
 	return b
 }
