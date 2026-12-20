@@ -20,6 +20,7 @@ Go. Elle fournit un puissant DSL pour créer des routes d'intégration connectan
 ## ✨ Fonctionnalités
 
 - 🔀 **Architecture Route & Endpoint** - DSL fluide pour construire des flux
+- 🧾 **DSL YAML** - Routes déclaratives en YAML (syntaxe du DSL YAML d'Apache Camel), module optionnel `dsl/yaml`
 - 📬 **Gestion des Messages** - Corps et en-têtes avec accesseurs typés (`GetBodyAsString`, `GetHeaderAsInt`, etc.)
 - 🔄 **Contexte Camel** - Gestion du cycle de vie des routes et composants
 - 📦 **Registre & Beans** - Enregistrez et recherchez des processeurs et beans personnalisés par nom
@@ -75,6 +76,7 @@ go get github.com/tranchida/gocamel/components/jev@v1.0.0       # Jev (OpenRoute
 go get github.com/tranchida/gocamel/components/cron@v1.0.0     # robfig/cron
 go get github.com/tranchida/gocamel/components/file@v1.0.0     # watcher fsnotify
 go get github.com/tranchida/gocamel/components/stomp@v1.0.0    # go-stomp (ActiveMQ/JMS)
+go get github.com/tranchida/gocamel/dsl/yaml@latest          # DSL YAML des routes (go.yaml.in/yaml/v3)
 go get github.com/tranchida/gocamel/observability/prometheus@v1.0.0
 go get github.com/tranchida/gocamel/observability/otel@v1.0.0
 ```
@@ -135,6 +137,48 @@ func main() {
     select {}
 }
 ```
+
+## 🧾 DSL YAML pour les routes
+
+Les routes peuvent aussi être déclarées en YAML avec le module optionnel `dsl/yaml`,
+dont la syntaxe s'inspire du DSL YAML d'Apache Camel. Chaque step YAML est traduit
+vers le DSL fluide `RouteBuilder` : une route YAML se comporte exactement comme son
+équivalent Go.
+
+```yaml
+# routes.yaml
+- route:
+    id: orders
+    from:
+      uri: direct:orders
+      steps:
+        - unmarshal:
+            json: {}
+        - choice:
+            when:
+              - simple: "${body['priority'] == 'high'}"
+                steps:
+                  - to: direct:express
+            otherwise:
+              steps:
+                - log: "standard order ${body['id']}"
+                - to: direct:standard
+```
+
+```go
+import yamldsl "github.com/tranchida/gocamel/dsl/yaml"
+
+ctx := gocamel.NewCamelContext()
+ctx.AddComponent("direct", gocamel.NewDirectComponent())
+if _, err := yamldsl.LoadRoutesFromFile(ctx, "routes.yaml"); err != nil {
+	log.Fatal(err) // ex. yaml dsl: line 12, column 19: unknown step "tooo" ...
+}
+ctx.Start()
+```
+
+Les erreurs indiquent la ligne et la colonne YAML fautives, et le chargement est
+atomique (tout ou rien). La liste des steps supportés est sur la
+[page DSL YAML](hugo-site/content/fr/yaml-dsl.md).
 
 ## 📝 Exemples Simple Language
 

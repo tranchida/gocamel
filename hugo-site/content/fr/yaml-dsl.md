@@ -1,0 +1,198 @@
++++
+title = "DSL YAML"
+weight = 15
++++
+## Vue d'Ensemble
+
+Le module optionnel `github.com/tranchida/gocamel/dsl/yaml` (package `yamldsl`) charge des routes depuis des fichiers
+YAML. Sa syntaxe est un sous-ensemble du [DSL YAML d'Apache Camel](https://camel.apache.org/components/next/others/yaml-dsl.html) :
+les connaissances Camel existantes s'appliquent directement. Chaque step YAML est traduit en un appel du DSL fluide
+`RouteBuilder` : une route YAML et son équivalent Go construisent les mêmes processeurs et se comportent de façon
+identique.
+
+Le module vit hors du core, qui reste sans dépendance tierce. Il dépend de `go.yaml.in/yaml/v3`.
+
+```bash
+go get github.com/tranchida/gocamel/dsl/yaml@latest
+```
+
+## Chargement des routes
+
+```go
+import (
+	"github.com/tranchida/gocamel"
+	yamldsl "github.com/tranchida/gocamel/dsl/yaml"
+)
+
+ctx := gocamel.NewCamelContext()
+ctx.AddComponent("direct", gocamel.NewDirectComponent())
+ctx.GetComponentRegistry().Bind("audit", myAuditProcessor) // beans référencés par nom
+
+routes, err := yamldsl.LoadRoutesFromFile(ctx, "routes.yaml")
+if err != nil {
+	log.Fatal(err)
+}
+_ = routes
+ctx.Start()
+```
+
+`LoadRoutes(ctx, io.Reader)` et `LoadRoutesFromBytes(ctx, []byte)` sont aussi disponibles.
+
+- **Atomique** : si une route est invalide, aucune route du fichier n'est ajoutée au contexte.
+- **Erreurs précises** : chaque erreur indique la ligne et la colonne YAML, par ex.
+  `yaml dsl: line 8, column 23: to requires a non-empty "uri"`. Les steps et clés inconnus sont rejetés.
+- **Plusieurs documents** : un fichier peut contenir plusieurs documents YAML séparés par `---`.
+- **Configuration de confiance** : un fichier de routes peut utiliser n'importe quel composant enregistré (`exec`,
+  `sql`, `file`, ...). Ne chargez jamais de routes depuis une source non fiable. La taille est limitée à
+  `MaxDocumentSize` (16 Mio).
+
+## Structure d'une route
+
+```yaml
+- route:
+    id: orders                 # ID de route, optionnel
+    description: Order intake  # optionnel
+    messageHistory: true       # optionnel, EnableMessageHistory()
+    errorHandler:              # optionnel, DeadLetterChannel()
+      deadLetterChannel:
+        deadLetterUri: direct:dlq
+        handled: true
+        redeliveryPolicy:
+          maximumRedeliveries: 3
+          redeliveryDelay: 500   # ms, ou une durée Go comme 500ms
+          backOffMultiplier: 2
+    from:
+      uri: timer:tick
+      parameters:              # ajoutés à la query string de l'URI
+        period: 5000
+      steps:
+        - to: direct:next
+
+# Forme courte sans paramètres de route
+- from:
+    uri: direct:next
+    steps:
+      - log: "${body}"
+```
+
+## Expressions
+
+Les steps qui prennent une expression acceptent les langages `simple` et `constant`, sous les trois formes Camel :
+
+```yaml
+- setBody:
+    simple: "Hello ${header.name}"
+- setBody:
+    simple:
+      expression: "Hello ${header.name}"
+- setBody:
+    expression:
+      constant: "Hello"
+```
+
+Les durées sont soit en millisecondes (`500`, comme dans Camel), soit des durées Go (`500ms`, `2s`).
+
+## Steps supportés
+
+| Step | Équivalent fluide | Exemple |
+|------|-------------------|---------|
+| `to` / `toD` | `To` / `ToD` | `to: direct:a` ou `to: {uri: http://host, parameters: {timeout: 5s}}` |
+| `wireTap` | `WireTap` | `wireTap: direct:audit` |
+| `enrich` / `pollEnrich` | `Enrich` / `PollEnrich` | `enrich: {uri: direct:lookup, aggregationStrategy: merge}` |
+| `setBody` / `transform` | `SimpleSetBody`, `SetBody` / `TransformSimple` | `setBody: {simple: "${body}"}` |
+| `setHeader` / `setProperty` | `SimpleSetHeader`, `SetHeader` / `SetProperty(Func)` | `setHeader: {name: h, constant: v}` |
+| `removeHeader(s)` / `removeProperty(ies)` | `RemoveHeader(s)` / `RemoveProperty(ies)` | `removeHeaders: {pattern: "tmp*", excludePattern: tmpKeep}` |
+| `log` | `LogSimple` | `log: "Received ${body}"` |
+| `process` | `ProcessRef` | `process: {ref: myProcessor}` |
+| `stop` | `Stop` | `stop: {}` |
+| `filter` | `Filter` / Choice | voir ci-dessous |
+| `choice` | `Choice` | liste `when` + `otherwise` optionnel |
+| `split` | `Split` | `tokenize`, `simple`, `parallelProcessing`, `maxConcurrency`, `aggregationStrategy` |
+| `loop` | `Loop` / `LoopSimple` | `loop: {constant: 3, steps: [...]}` |
+| `multicast` | `Multicast` | chaque step est une branche ; `parallelProcessing`, `aggregationStrategy` |
+| `pipeline` | `Pipeline` | regroupe des steps, par ex. une branche multicast à plusieurs étapes |
+| `doTry` | `DoTry` | `doCatch` (avec `exception`) et `doFinally` |
+| `recipientList` / `routingSlip` / `dynamicRouter` | mêmes noms | `routingSlip: {simple: "${header.slip}"}` |
+| `delay` | `Delay` / `DelayFunc` | `delay: 500` ou `delay: {simple: "${header.wait}"}` |
+| `throttle` | `Throttle` | `throttle: {constant: 10, timePeriodMillis: 1000}` |
+| `sample` | `Sample` / `SampleEvery` | `sample: {samplePeriod: 1000}` ou `{messageFrequency: 10}` |
+| `validate` | `Validate` | `validate: {simple: "${body != ''}"}` |
+| `idempotentConsumer` | `IdempotentConsumer` | `{simple: "${header.id}", idempotentRepository: repo}` |
+| `marshal` / `unmarshal` | `MarshalJson`, `UnmarshalCSV`, ... | `json`, `xml`, `csv`, `zip`, `tarGz` |
+
+`yamldsl.SupportedSteps()` renvoie la liste à l'exécution.
+
+### Filter
+
+Avec des `steps` imbriqués, `filter` suit Apache Camel : seuls les steps imbriqués sont sautés pour les échanges qui
+ne correspondent pas, et la route continue. Sans `steps`, il correspond au `Filter` fluide : les échanges non
+conformes sont arrêtés.
+
+```yaml
+- filter:
+    simple: "${header.type == 'order'}"
+    steps:
+      - to: direct:orders
+- to: direct:all   # reçoit tous les échanges
+```
+
+### Choice, split et blocs imbriqués
+
+Les blocs s'imbriquent librement :
+
+```yaml
+- split:
+    tokenize: "\n"
+    parallelProcessing: true
+    steps:
+      - choice:
+          when:
+            - simple: "${body startsWith 'ERR'}"
+              steps:
+                - to: direct:errors
+          otherwise:
+            steps:
+              - to: direct:lines
+```
+
+### Do-Try-Catch
+
+Les erreurs GoCamel n'ont pas de nom de classe : une entrée `exception` d'un `doCatch` correspond quand le message
+d'erreur la contient. Un `doCatch` sans `exception` attrape toutes les erreurs.
+
+```yaml
+- doTry:
+    steps:
+      - to: http://inventory/api
+    doCatch:
+      - exception: [ "timeout", "connection refused" ]
+        steps:
+          - to: direct:retryLater
+    doFinally:
+      steps:
+        - log: "inventory call done"
+```
+
+## Beans et objets Go
+
+Les processeurs, stratégies d'agrégation et dépôts idempotents sont des valeurs Go. Enregistrez-les dans le registre
+du contexte et référencez-les par leur nom :
+
+| Clé | Type attendu | Résolution |
+|-----|--------------|------------|
+| `process.ref` | `gocamel.Processor` | à l'exécution (comme `ProcessRef`) |
+| `aggregationStrategy` | `gocamel.AggregationStrategy` | au chargement |
+| `idempotentRepository` | `gocamel.IdempotentRepository` | au chargement (défaut : en mémoire) |
+
+## Non supporté
+
+Les entrées de premier niveau `beans`, `routeConfiguration`, `routeTemplate`, `rest`, `intercept` et `onException`
+sont rejetées avec une erreur explicite : configurez-les en Go. Les langages autres que `simple` et `constant` (comme
+`jq` ou `xpath`) ne sont pas disponibles ; utilisez les fonctions Simple comme `${jsonpath:...}`.
+
+## Briques de base
+
+Le module s'appuie sur `RouteBuilder.Within(container, func(*RouteBuilder))`, une méthode du core qui remplit
+n'importe quel conteneur de processeurs (`Pipeline`, `Splitter`, `LoopProcessor`, `Multicast`, ...) avec tout le DSL
+fluide, en partageant le cycle de vie de la route et l'accumulation d'erreurs. D'autres front-ends déclaratifs peuvent
+l'utiliser de la même façon.
