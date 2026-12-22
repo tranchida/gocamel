@@ -241,6 +241,83 @@ func TestLoad_SplitSimpleExpression(t *testing.T) {
 	assert.Equal(t, []any{"a", "b", "c"}, bodies(mock(t, ctx, "part")))
 }
 
+// A []byte body, what every file or network consumer produces, was split into
+// nothing: the message was lost without an error.
+func TestLoad_SplitBodyTypes(t *testing.T) {
+	ctx := newContext(t)
+	load(t, ctx, `
+- from:
+    uri: direct:tokenize
+    steps:
+      - split:
+          tokenize: ","
+          steps:
+            - to: mock:part
+- from:
+    uri: direct:simple
+    steps:
+      - split:
+          simple: "${body}"
+          steps:
+            - to: mock:item
+`)
+	part := mock(t, ctx, "part")
+	for _, body := range []any{[]byte("a,b"), "a,b", strings.NewReader("a,b")} {
+		part.Reset()
+		_, err := send(t, ctx, "direct:tokenize", body, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []any{"a", "b"}, bodies(part), "%T", body)
+	}
+	part.Reset()
+	for _, body := range []any{"", nil} {
+		_, err := send(t, ctx, "direct:tokenize", body, nil)
+		require.NoError(t, err)
+	}
+	_, err := send(t, ctx, "direct:tokenize", map[string]any{"a": 1}, nil)
+	assert.ErrorContains(t, err, "unsupported body type")
+	assert.Zero(t, part.MessageCount())
+
+	_, err = send(t, ctx, "direct:simple", []any{1, "two"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []any{1, "two"}, bodies(mock(t, ctx, "item")), "the elements of a list keep their type")
+}
+
+func TestLoad_Aliases(t *testing.T) {
+	ctx := newContext(t)
+	load(t, ctx, `
+- from:
+    uri: direct:a
+    steps: &shared
+      - to: mock:shared
+- from:
+    uri: direct:b
+    steps: *shared
+`)
+	_, err := send(t, ctx, "direct:b", "x", nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, mock(t, ctx, "shared").MessageCount())
+}
+
+// These documents ended the process with a stack overflow or filled the memory.
+func TestLoad_RejectsRecursiveAliases(t *testing.T) {
+	bomb := "- from:\n    uri: direct:a\n    steps: &l0\n      - to: mock:x\n"
+	for i := 1; i < 12; i++ {
+		alias := fmt.Sprintf("*l%d", i-1)
+		bomb += fmt.Sprintf("- from:\n    uri: direct:a%d\n    steps: &l%d\n", i, i) +
+			strings.Repeat("      - pipeline: {steps: "+alias+"}\n", 10)
+	}
+	for name, tc := range map[string]struct{ src, want string }{
+		"steps":    {"- from:\n    uri: direct:a\n    steps: &s\n      - filter:\n          simple: \"${body}\"\n          steps: *s", "line 6, column 18: alias *s refers to a node that contains it"},
+		"itself":   {"- &a [*a]", "alias *a refers to"},
+		"expanded": {bomb, "too large"},
+	} {
+		ctx := gocamel.NewCamelContext()
+		_, err := LoadRoutes(ctx, strings.NewReader(tc.src))
+		assert.ErrorContains(t, err, tc.want, name)
+		assert.Empty(t, ctx.GetRoutes(), name)
+	}
+}
+
 func TestLoad_LoopConstantAndSimple(t *testing.T) {
 	ctx := newContext(t)
 	load(t, ctx, `

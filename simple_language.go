@@ -322,6 +322,16 @@ func (t *SimpleTemplate) Evaluate(exchange *Exchange) (interface{}, error) {
 	return result.String(), nil
 }
 
+// EvaluateValue evaluates the template like Evaluate, except that a template
+// made of a single placeholder, such as "${body}", returns the value itself
+// (a slice, a map...) instead of its text.
+func (t *SimpleTemplate) EvaluateValue(exchange *Exchange) (any, error) {
+	if len(t.parts) == 1 && t.parts[0].isVariable {
+		return evaluateVariable(t.parts[0].content, exchange)
+	}
+	return t.Evaluate(exchange)
+}
+
 // EvaluateAsString evaluates the template and returns a string
 func (t *SimpleTemplate) EvaluateAsString(exchange *Exchange) (string, error) {
 	result, err := t.Evaluate(exchange)

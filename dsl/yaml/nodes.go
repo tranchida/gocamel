@@ -61,6 +61,59 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+// Limits of a document once its aliases are expanded: a few lines of nested
+// aliases describe billions of steps.
+const (
+	maxExpandedNodes = 1_000_000
+	maxExpandedDepth = 10_000
+)
+
+// checkAliases rejects a document with an alias that refers to a node that
+// contains it, which would be expanded forever, or that is too large once its
+// aliases are expanded.
+func checkAliases(doc *yaml.Node) error {
+	type extent struct{ nodes, depth int }
+	anchors := make(map[*yaml.Node]extent)
+	open := make(map[*yaml.Node]bool)
+
+	var measure func(n *yaml.Node) (extent, error)
+	measure = func(n *yaml.Node) (extent, error) {
+		if known, ok := anchors[n]; ok {
+			return known, nil
+		}
+		children := n.Content
+		if n.Kind == yaml.AliasNode {
+			if open[n.Alias] {
+				return extent{}, nodeError(n, "alias *%s refers to a node that contains it", n.Value)
+			}
+			children = []*yaml.Node{n.Alias}
+		}
+		if n.Anchor != "" {
+			open[n] = true
+			defer delete(open, n)
+		}
+		total := extent{nodes: 1}
+		for _, child := range children {
+			e, err := measure(child)
+			if err != nil {
+				return extent{}, err
+			}
+			total.nodes += e.nodes
+			total.depth = max(total.depth, e.depth)
+			if total.nodes > maxExpandedNodes || total.depth >= maxExpandedDepth {
+				return extent{}, nodeError(n, "the document is too large once its aliases are expanded")
+			}
+		}
+		total.depth++
+		if n.Anchor != "" {
+			anchors[n] = total
+		}
+		return total, nil
+	}
+	_, err := measure(doc)
+	return err
+}
+
 // resolve follows YAML aliases and unwraps document nodes.
 func resolve(n *yaml.Node) *yaml.Node {
 	for n != nil {

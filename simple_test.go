@@ -279,6 +279,23 @@ func TestSimpleTemplateEvaluate(t *testing.T) {
 	}
 }
 
+func TestSimpleTemplateEvaluateValue(t *testing.T) {
+	exchange := NewExchange(context.Background())
+	exchange.SetBody([]any{1, "two"})
+	for expression, want := range map[string]any{
+		"${body}":           []any{1, "two"},
+		" ${body}":          ` [1 two]`,
+		"literal":           "literal",
+		"${header.missing}": nil,
+	} {
+		template, err := ParseSimpleTemplate(expression)
+		require.NoError(t, err)
+		got, err := template.EvaluateValue(exchange)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, expression)
+	}
+}
+
 func TestSimpleTemplateFunctions(t *testing.T) {
 	ctx := NewCamelContext()
 	ex := NewExchange(ctx.GetContext())
