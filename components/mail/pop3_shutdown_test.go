@@ -388,6 +388,8 @@ func TestPop3Consumer_BoundedConnRejectsLyingLISTAndKeepAliveAndHandleFailed(t *
 					case u == "QUIT":
 						fmt.Fprintf(c, "+OK bye\r\n")
 						return
+					default:
+						fmt.Fprintf(c, "-ERR unknown command\r\n")
 					}
 				}
 			}(conn)

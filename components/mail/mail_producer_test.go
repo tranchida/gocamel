@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,7 +12,9 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"math/big"
+	"mime"
 	"net"
+	netmail "net/mail"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,7 +22,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -473,4 +475,54 @@ func TestMailProducer_BuildMessageAndValidationAndTLS(t *testing.T) {
 	exStartTLS := gocamel.NewExchange(context.Background())
 	exStartTLS.SetBody("over starttls")
 	require.NoError(t, prodStartTLS.Send(exStartTLS))
+}
+
+// Raw UTF-8 in a header is rejected or garbled without SMTPUTF8.
+func TestMailProducer_EncodesHeaders(t *testing.T) {
+	ep, err := NewMailComponent().CreateEndpoint("smtp://127.0.0.1:25?from=src@example.com&to=dest@example.com")
+	require.NoError(t, err)
+	producer := &MailProducer{endpoint: ep.(*MailEndpoint)}
+	build := func(from, to, cc, subject string) (string, *netmail.Message) {
+		ex := gocamel.NewExchange(context.Background())
+		raw, err := producer.buildMessage(from, to, cc, subject, "text/plain", []byte("été"), ex)
+		require.NoError(t, err)
+		for _, line := range strings.Split(string(raw), "\r\n") {
+			assert.LessOrEqual(t, len(line), 100, "long headers are folded: %s", line)
+			for _, r := range line {
+				require.Less(t, r, rune(0x80), "the message must be ASCII: %s", line)
+			}
+		}
+		msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+		require.NoError(t, err)
+		return string(raw), msg
+	}
+
+	subject := "Commande n° 42 confirmée — " + strings.Repeat("très longue ", 20)
+	_, msg := build("Hélène Müller <helene@example.com>", "a@example.com, Zoë <zoe@example.com>", `"Doe, John" <john@example.com>`, subject)
+	decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+	require.NoError(t, err)
+	assert.Equal(t, strings.TrimSpace(subject), strings.TrimSpace(decoded))
+	for header, want := range map[string][]*netmail.Address{
+		"From": {{Name: "Hélène Müller", Address: "helene@example.com"}},
+		"To":   {{Address: "a@example.com"}, {Name: "Zoë", Address: "zoe@example.com"}},
+		"Cc":   {{Name: "Doe, John", Address: "john@example.com"}},
+	} {
+		got, err := msg.Header.AddressList(header)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+
+	raw, _ := build("src@example.com", "dest@example.com", "", "Plain =?utf-8?q?d=C3=A9j=C3=A0?=")
+	assert.Contains(t, raw, "From: src@example.com\r\nTo: dest@example.com\r\nSubject: Plain =?utf-8?q?d=C3=A9j=C3=A0?=\r\n",
+		"ASCII headers are not modified")
+}
+
+func TestMailProducer_RejectsUnsupportedBody(t *testing.T) {
+	ep, err := NewMailComponent().CreateEndpoint("smtp://127.0.0.1:1?from=src@example.com&to=dest@example.com")
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+	ex := gocamel.NewExchange(context.Background())
+	ex.SetBody(map[string]any{"a": 1})
+	assert.ErrorContains(t, producer.Send(ex), "unsupported body type")
 }

@@ -87,6 +87,16 @@ type Pop3Consumer struct {
 	stopping    bool
 	stopped     bool
 	cancel      context.CancelFunc
+
+	// The fields below are used by the polling goroutine only.
+
+	// processed holds the unique IDs of the messages already processed and
+	// still in the mailbox: POP3 has no "seen" flag. The value tells whether
+	// the message was to be deleted. The map is nil until the server has
+	// answered a UIDL command.
+	processed map[string]bool
+	noUIDL    bool // the server does not support UIDL
+	failures  failureLog[string]
 }
 
 // pop3CapturingDialer dials with DialContext, applies an initial handshake
@@ -314,9 +324,13 @@ func (c *Pop3Consumer) poll(parentCtx context.Context) {
 		return
 	}
 
-	// Apply fetchSize limit
-	if ep.fetchSize > 0 && len(msgs) > ep.fetchSize {
-		msgs = msgs[:ep.fetchSize]
+	msgs, deletedAny, err = c.selectMessages(parentCtx, client, msgs)
+	if err != nil {
+		if !ep.skipFailedMessage {
+			gocamel.LogError("POP3 unique ID listing error", "error", err)
+		}
+		c.disconnect()
+		return
 	}
 
 	stopCh := c.getStopChan()
@@ -332,6 +346,12 @@ func (c *Pop3Consumer) poll(parentCtx context.Context) {
 		deleted, procErr := c.processMessage(parentCtx, m)
 		if deleted {
 			deletedAny = true
+		}
+		if m.UID != "" {
+			c.failures.record(m.UID, procErr)
+			if procErr == nil {
+				c.processed[m.UID] = deleted
+			}
 		}
 		if procErr != nil {
 			if ep.handleFailedMessage {
@@ -351,6 +371,83 @@ func (c *Pop3Consumer) poll(parentCtx context.Context) {
 	if ep.debugMode {
 		gocamel.LogDebug("POP3 poll finished")
 	}
+}
+
+// selectMessages returns the messages to process in this poll: at most
+// fetchSize of those that have not been processed yet, starting with the ones
+// that have not failed before. It also deletes, without processing them again,
+// the messages whose deletion was not committed because the connection was lost.
+func (c *Pop3Consumer) selectMessages(ctx context.Context, client *pop3.Conn, msgs []pop3.MessageID) (selected []pop3.MessageID, deleted bool, err error) {
+	ep := c.endpoint
+	if !c.noUIDL {
+		var ids []pop3.MessageID
+		err := c.withCommandDeadline(ctx, func() error {
+			var uidlErr error
+			ids, uidlErr = client.Uidl(0)
+			return uidlErr
+		})
+		switch {
+		case err == nil:
+			var undeleted []int
+			msgs, undeleted = c.unprocessed(msgs, ids)
+			for _, id := range undeleted {
+				if err := c.withCommandDeadline(ctx, func() error { return client.Dele(id) }); err != nil {
+					return nil, deleted, fmt.Errorf("deletion error for message %d: %w", id, err)
+				}
+				deleted = true
+			}
+		case c.processed != nil || ctx.Err() != nil:
+			// The server supports UIDL: processing every message again would be
+			// worse than waiting for the next poll.
+			return nil, false, err
+		default:
+			c.noUIDL = true
+			if !ep.delete {
+				gocamel.LogWarn("POP3 server does not support UIDL: every message left in the mailbox is processed "+
+					"again by each poll. Use delete=true.", "host", ep.host, "error", err)
+			}
+		}
+	}
+	if ep.fetchSize > 0 && len(msgs) > ep.fetchSize {
+		msgs = msgs[:ep.fetchSize]
+	}
+	return msgs, deleted, nil
+}
+
+// unprocessed returns the messages of msgs that have not been processed,
+// identified by ids, with the ones that failed before at the end, and the
+// numbers of those that should have been deleted.
+func (c *Pop3Consumer) unprocessed(msgs, ids []pop3.MessageID) (selected []pop3.MessageID, undeleted []int) {
+	uidOf := make(map[int]string, len(ids))
+	for _, id := range ids {
+		uidOf[id.ID] = id.UID
+	}
+	var (
+		processed = make(map[string]bool)
+		byUID     = make(map[string]pop3.MessageID, len(msgs))
+		uids      []string
+	)
+	for _, msg := range msgs {
+		msg.UID = uidOf[msg.ID]
+		if msg.UID == "" {
+			selected = append(selected, msg)
+			continue
+		}
+		if toDelete, done := c.processed[msg.UID]; done {
+			processed[msg.UID] = toDelete
+			if toDelete {
+				undeleted = append(undeleted, msg.ID)
+			}
+			continue
+		}
+		byUID[msg.UID] = msg
+		uids = append(uids, msg.UID)
+	}
+	c.processed = processed // forgets the messages that left the mailbox
+	for _, uid := range c.failures.order(uids) {
+		selected = append(selected, byUID[uid])
+	}
+	return selected, undeleted
 }
 
 // connect establishes a connection to the POP3 server.
@@ -583,7 +680,13 @@ func (c *Pop3Consumer) processMessage(ctx context.Context, msg pop3.MessageID) (
 		return false, err
 	}
 
-	return c.postProcess(ctx, msg.ID, exchange)
+	deleted, err := c.postProcess(ctx, msg.ID, exchange)
+	if err != nil && msg.UID != "" {
+		// The message is processed: the next poll deletes it.
+		gocamel.LogError("POP3 deletion error; retrying at the next poll", "msgID", msg.ID, "error", err)
+		return true, nil
+	}
+	return deleted, err
 }
 
 func pop3WireLimit(maxMessageSize int64) int64 {
