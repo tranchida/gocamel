@@ -1,11 +1,11 @@
 package gocamel
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"math"
-	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -51,7 +51,7 @@ type xsdBuiltin struct {
 	kind     xsdValueKind
 	ws       xsdWhitespace
 	pattern  *regexp.Regexp // lexical constraint, nil = none
-	min, max *big.Int       // integer bounds
+	min, max string         // integer bounds, "" = none
 	integer  bool
 	list     bool // NMTOKENS, IDREFS, ENTITIES
 }
@@ -72,11 +72,6 @@ var (
 	reXSDNMTOKEN  = regexp.MustCompile(`^[\p{L}\p{N}\p{Mn}\p{Mc}_.:\-\x{B7}]+$`)
 	reXSDLanguage = regexp.MustCompile(`^[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*$`)
 )
-
-func xsdBigInt(s string) *big.Int {
-	b, _ := new(big.Int).SetString(s, 10)
-	return b
-}
 
 var xsdBuiltins = map[string]*xsdBuiltin{}
 
@@ -142,14 +137,7 @@ func init() {
 		{"unsignedByte", "0", "255"},
 	}
 	for _, it := range integers {
-		b := &xsdBuiltin{name: it.name, kind: kindDecimal, ws: wsCollapse, pattern: reXSDInteger, integer: true}
-		if it.min != "" {
-			b.min = xsdBigInt(it.min)
-		}
-		if it.max != "" {
-			b.max = xsdBigInt(it.max)
-		}
-		add(b)
+		add(&xsdBuiltin{name: it.name, kind: kindDecimal, ws: wsCollapse, pattern: reXSDInteger, integer: true, min: it.min, max: it.max})
 	}
 }
 
@@ -172,11 +160,7 @@ func (b *xsdBuiltin) check(v string) error {
 	switch b.kind {
 	case kindDecimal:
 		if b.integer {
-			n, ok := new(big.Int).SetString(strings.TrimPrefix(v, "+"), 10)
-			if !ok {
-				return fmt.Errorf("%q is not a valid xs:%s value", v, b.name)
-			}
-			if (b.min != nil && n.Cmp(b.min) < 0) || (b.max != nil && n.Cmp(b.max) > 0) {
+			if (b.min != "" && xsdCompareDecimals(v, b.min) < 0) || (b.max != "" && xsdCompareDecimals(v, b.max) > 0) {
 				return fmt.Errorf("%q is out of range for xs:%s", v, b.name)
 			}
 		}
@@ -520,12 +504,10 @@ func (st *xsdSimpleType) compareValues(a, b string) (int, bool) {
 	}
 	switch p.kind {
 	case kindDecimal:
-		ra, ok1 := new(big.Rat).SetString(strings.TrimPrefix(a, "+"))
-		rb, ok2 := new(big.Rat).SetString(strings.TrimPrefix(b, "+"))
-		if !ok1 || !ok2 {
+		if !reXSDDecimal.MatchString(a) || !reXSDDecimal.MatchString(b) {
 			return 0, false
 		}
-		return ra.Cmp(rb), true
+		return xsdCompareDecimals(a, b), true
 	case kindFloat:
 		fa, ok1 := xsdParseFloat(a)
 		fb, ok2 := xsdParseFloat(b)
@@ -546,10 +528,177 @@ func (st *xsdSimpleType) compareValues(a, b string) (int, bool) {
 			return 0, false
 		}
 		return ta.Compare(tb), true
+	case kindGregorian:
+		ta, ok1 := xsdParseGregorian(p.name, a)
+		tb, ok2 := xsdParseGregorian(p.name, b)
+		if !ok1 || !ok2 {
+			return 0, false
+		}
+		return ta.Compare(tb), true
+	case kindDuration:
+		da, ok1 := xsdParseDuration(a)
+		db, ok2 := xsdParseDuration(b)
+		if !ok1 || !ok2 {
+			return 0, false
+		}
+		return da.compare(db)
 	case kindBoolean:
 		return strings.Compare(xsdCanonicalBool(a), xsdCanonicalBool(b)), true
 	}
 	return 0, false
+}
+
+// xsdCompareDecimals orders two values matching reXSDDecimal. It works on the
+// digits: converting them to a big number takes seconds for a value of a few
+// megabytes, which a document could use to block a route.
+func xsdCompareDecimals(a, b string) int {
+	na, ia, fa := xsdSplitDecimal(a)
+	nb, ib, fb := xsdSplitDecimal(b)
+	if na != nb {
+		if na {
+			return -1
+		}
+		return 1
+	}
+	c := cmp.Compare(len(ia), len(ib))
+	if c == 0 {
+		c = cmp.Or(strings.Compare(ia, ib), strings.Compare(fa, fb))
+	}
+	if na {
+		return -c
+	}
+	return c
+}
+
+// xsdSplitDecimal returns the sign, integer digits without leading zeros and
+// fraction digits without trailing zeros of a decimal. Zero is not negative.
+func xsdSplitDecimal(v string) (negative bool, integer, fraction string) {
+	negative = strings.HasPrefix(v, "-")
+	integer, fraction, _ = strings.Cut(strings.TrimLeft(v, "+-"), ".")
+	integer = strings.TrimLeft(integer, "0")
+	fraction = strings.TrimRight(fraction, "0")
+	return negative && integer+fraction != "", integer, fraction
+}
+
+// xsdParseGregorian converts a gYear, gYearMonth, gMonth, gMonthDay or gDay
+// value to its first instant. The missing fields are the same for every value
+// of a type, so instants order like the values.
+func xsdParseGregorian(name, v string) (time.Time, bool) {
+	offset := 0
+	switch {
+	case strings.HasSuffix(v, "Z"):
+		v = strings.TrimSuffix(v, "Z")
+	case len(v) > 6 && v[len(v)-3] == ':':
+		tz := v[len(v)-6:]
+		hours, err1 := strconv.Atoi(tz[1:3])
+		minutes, err2 := strconv.Atoi(tz[4:6])
+		if err1 != nil || err2 != nil {
+			return time.Time{}, false
+		}
+		offset = (hours*60 + minutes) * 60
+		if tz[0] == '-' {
+			offset = -offset
+		}
+		v = v[:len(v)-6]
+	}
+	year, month, day := 2000, 1, 1 // a leap year, for --02-29
+	var err error
+	number := func(s string) int {
+		n, convErr := strconv.Atoi(s)
+		if convErr != nil || n > 1_000_000_000 {
+			err = fmt.Errorf("%q is out of range", s)
+		}
+		return n
+	}
+	switch name {
+	case "gYear", "gYearMonth":
+		text, negative := strings.CutPrefix(v, "-")
+		yearText, monthText, hasMonth := strings.Cut(text, "-")
+		year = number(yearText)
+		if negative {
+			year = -year
+		}
+		if hasMonth {
+			month = number(monthText)
+		}
+	case "gMonth":
+		month = number(strings.TrimPrefix(v, "--"))
+	case "gMonthDay":
+		monthText, dayText, _ := strings.Cut(strings.TrimPrefix(v, "--"), "-")
+		month, day = number(monthText), number(dayText)
+	case "gDay":
+		day = number(strings.TrimPrefix(v, "---"))
+	}
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Date(year, time.Month(month), day, 0, 0, -offset, 0, time.UTC), true
+}
+
+// xsdDuration is a duration split into the two parts that cannot be converted
+// into each other: months and seconds.
+type xsdDuration struct {
+	months  int64
+	seconds int64
+	nanos   int64
+}
+
+func xsdParseDuration(v string) (xsdDuration, bool) {
+	m := reXSDDuration.FindStringSubmatch(v)
+	if m == nil {
+		return xsdDuration{}, false
+	}
+	// The limits keep every instant of the comparison far from an overflow.
+	const maxMonths, maxSeconds = 12_000_000_000, 1_000_000_000_000_000
+	ok := true
+	field := func(text string, unit, limit int64) int64 {
+		if text == "" {
+			return 0
+		}
+		n, err := strconv.ParseInt(text, 10, 64)
+		if err != nil || n > limit/unit {
+			ok = false
+			return 0
+		}
+		return n * unit
+	}
+	seconds, fraction, _ := strings.Cut(m[6], ".")
+	d := xsdDuration{
+		months:  field(m[1], 12, maxMonths) + field(m[2], 1, maxMonths),
+		seconds: field(m[3], 86400, maxSeconds) + field(m[4], 3600, maxSeconds) + field(m[5], 60, maxSeconds) + field(seconds, 1, maxSeconds),
+	}
+	if fraction != "" {
+		d.nanos = field((fraction + "000000000")[:9], 1, maxSeconds)
+	}
+	if strings.HasPrefix(v, "-") {
+		d.months, d.seconds, d.nanos = -d.months, -d.seconds, -d.nanos
+	}
+	return d, ok
+}
+
+// xsdDurationReferences are the instants XML Schema Part 2 (section 3.2.6.2)
+// adds two durations to in order to compare them.
+var xsdDurationReferences = [...]time.Time{
+	time.Date(1696, time.September, 1, 0, 0, 0, 0, time.UTC),
+	time.Date(1697, time.February, 1, 0, 0, 0, 0, time.UTC),
+	time.Date(1903, time.March, 1, 0, 0, 0, 0, time.UTC),
+	time.Date(1903, time.July, 1, 0, 0, 0, 0, time.UTC),
+}
+
+// compare orders two durations. ok is false when the order depends on the date
+// they are added to, as for P1M and P30D.
+func (d xsdDuration) compare(other xsdDuration) (order int, ok bool) {
+	for i, ref := range xsdDurationReferences {
+		c := cmp.Or(
+			cmp.Compare(ref.AddDate(0, int(d.months), 0).Unix()+d.seconds, ref.AddDate(0, int(other.months), 0).Unix()+other.seconds),
+			cmp.Compare(d.nanos, other.nanos),
+		)
+		if i > 0 && c != order {
+			return 0, false
+		}
+		order = c
+	}
+	return order, true
 }
 
 func xsdCanonicalBool(v string) string {
@@ -582,6 +731,28 @@ const (
 	xsdNameCharClass  = xsdNameStartClass + `\-.0-9\x{B7}\x{300}-\x{36F}\x{203F}-\x{2040}`
 )
 
+// xsdClassEscape translates the \w, \W, \d and \D escapes, which XSD defines on
+// Unicode categories: \w is everything but punctuation, separators and other
+// characters.
+func xsdClassEscape(escape byte, inClass bool) string {
+	switch escape {
+	case 'd':
+		return `\p{Nd}`
+	case 'D':
+		return `\P{Nd}`
+	case 'w':
+		if inClass {
+			return `\p{L}\p{M}\p{N}\p{S}`
+		}
+		return `[\p{L}\p{M}\p{N}\p{S}]`
+	default: // 'W'
+		if inClass {
+			return `\p{P}\p{Z}\p{C}`
+		}
+		return `[^\p{L}\p{M}\p{N}\p{S}]`
+	}
+}
+
 // compileXSDPattern translates an XSD regular expression (always anchored,
 // no ^/$ metacharacters, \i \c name escapes) into a Go regexp.
 func compileXSDPattern(p string) (*regexp.Regexp, error) {
@@ -613,6 +784,9 @@ func compileXSDPattern(p string) (*regexp.Regexp, error) {
 					cls = xsdNameCharClass
 				}
 				sb.WriteString("[^" + cls + "]")
+			case 'w', 'W', 'd', 'D':
+				// Go's \w and \d only know ASCII.
+				sb.WriteString(xsdClassEscape(n, inClass))
 			default:
 				sb.WriteByte('\\')
 				sb.WriteByte(n)
@@ -639,6 +813,8 @@ func compileXSDPattern(p string) (*regexp.Regexp, error) {
 		case c == '^' || c == '$':
 			sb.WriteByte('\\')
 			sb.WriteByte(c)
+		case c == '.':
+			sb.WriteString(`[^\n\r]`)
 		default:
 			sb.WriteByte(c)
 		}

@@ -1,13 +1,16 @@
 package gocamel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -559,4 +562,167 @@ func TestXSDValidatorComponentFS(t *testing.T) {
 	assert.Error(t, prod.Send(ex))
 	_, err = ep.CreateConsumer(nil)
 	assert.Error(t, err)
+}
+
+func TestXSDRecursiveTypes(t *testing.T) {
+	schemas := map[string]struct{ body, valid, invalid string }{
+		"base refers to a type derived from it": {
+			body: `<xs:element name="root" type="Base"/>
+<xs:complexType name="Base"><xs:sequence><xs:element name="child" type="Derived" minOccurs="0"/></xs:sequence></xs:complexType>
+<xs:complexType name="Derived"><xs:complexContent><xs:extension base="Base"><xs:sequence><xs:element name="x" type="xs:string"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>`,
+			valid:   `<root><child><child><x>1</x></child><x>2</x></child></root>`,
+			invalid: `<root><child><child/></child></root>`,
+		},
+		"inline type derived from the enclosing type": {
+			body: `<xs:element name="root" type="Base"/>
+<xs:complexType name="Base"><xs:sequence><xs:element name="child" minOccurs="0"><xs:complexType><xs:complexContent><xs:extension base="Base"><xs:attribute name="id" use="required"/></xs:extension></xs:complexContent></xs:complexType></xs:element></xs:sequence></xs:complexType>`,
+			valid:   `<root><child id="1"><child id="2"/></child></root>`,
+			invalid: `<root><child id="1"><child/></child></root>`,
+		},
+		"group recursive through elements": {
+			body: `<xs:element name="root" type="T1"/>
+<xs:group name="G"><xs:choice><xs:element name="a" type="T1"/><xs:element name="b" type="T2"/><xs:element name="c"><xs:complexType><xs:group ref="G"/></xs:complexType></xs:element></xs:choice></xs:group>
+<xs:complexType name="T1"><xs:group ref="G" minOccurs="0" maxOccurs="unbounded"/></xs:complexType>
+<xs:complexType name="T2"><xs:group ref="G" minOccurs="0"/></xs:complexType>`,
+			valid:   `<root><a><b/><c><a/></c></a><b><a/></b></root>`,
+			invalid: `<root><b><a/><a/></b></root>`,
+		},
+	}
+	for name, tc := range schemas {
+		t.Run(name, func(t *testing.T) {
+			// The compilation order follows the random order of map iteration.
+			for range 100 {
+				mustXSD(t, xsdWrap(tc.body))
+			}
+			s := mustXSD(t, xsdWrap(tc.body))
+			require.NoError(t, s.Validate(tc.valid))
+			assertXSDInvalid(t, s, tc.invalid, "")
+		})
+	}
+}
+
+func TestXSDCircularDefinitionsAreRejected(t *testing.T) {
+	for name, body := range map[string]string{
+		"derivation": `<xs:complexType name="A"><xs:complexContent><xs:extension base="B"/></xs:complexContent></xs:complexType>
+<xs:complexType name="B"><xs:complexContent><xs:extension base="A"/></xs:complexContent></xs:complexType>`,
+		"self derivation": `<xs:complexType name="A"><xs:complexContent><xs:extension base="A"/></xs:complexContent></xs:complexType>`,
+		"group": `<xs:group name="G"><xs:sequence><xs:group ref="H"/></xs:sequence></xs:group>
+<xs:group name="H"><xs:sequence><xs:group ref="G"/></xs:sequence></xs:group>`,
+		"simple type": `<xs:simpleType name="A"><xs:restriction base="A"/></xs:simpleType>`,
+	} {
+		_, err := ParseXSDSchema([]byte(xsdWrap(body)))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "circular", name)
+	}
+	_, err := ParseXSDSchema([]byte(xsdWrap(`<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="x" type="Missing"/></xs:sequence></xs:complexType></xs:element>`)))
+	assert.ErrorContains(t, err, "unknown type")
+}
+
+func TestXSDIncludes(t *testing.T) {
+	const open = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"`
+	common := open + `><xs:simpleType name="S"><xs:restriction base="xs:string"><xs:minLength value="1"/></xs:restriction></xs:simpleType><xs:complexType name="A"><xs:sequence><xs:element name="s" type="S"/></xs:sequence></xs:complexType></xs:schema>`
+	fsys := fstest.MapFS{
+		"common.xsd": {Data: []byte(common)},
+		"main.xsd":   {Data: []byte(open + ` targetNamespace="urn:m" xmlns="urn:m"><xs:include schemaLocation="common.xsd"/><xs:import namespace="urn:o" schemaLocation="other.xsd"/><xs:element name="r" type="A"/></xs:schema>`)},
+		"other.xsd":  {Data: []byte(open + ` targetNamespace="urn:o" xmlns="urn:o"><xs:include schemaLocation="./common.xsd"/><xs:element name="o" type="A"/></xs:schema>`)},
+		"a.xsd":      {Data: []byte(open + `><xs:include schemaLocation="b.xsd"/><xs:element name="a" type="xs:string"/></xs:schema>`)},
+		"b.xsd":      {Data: []byte(open + `><xs:include schemaLocation="./a.xsd"/><xs:element name="b" type="xs:string"/></xs:schema>`)},
+	}
+
+	t.Run("chameleon include in two namespaces", func(t *testing.T) {
+		s, err := LoadXSDSchemaFS(fsys, "main.xsd")
+		require.NoError(t, err)
+		require.NoError(t, s.Validate(`<m:r xmlns:m="urn:m"><s>x</s></m:r>`))
+		require.NoError(t, s.Validate(`<o:o xmlns:o="urn:o"><s>x</s></o:o>`))
+		assertXSDInvalid(t, s, `<m:r xmlns:m="urn:m"><s></s></m:r>`, "length")
+	})
+
+	t.Run("circular include", func(t *testing.T) {
+		_, err := LoadXSDSchemaFS(fsys, "a.xsd")
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		for _, name := range []string{"a.xsd", "b.xsd"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), fsys[name].Data, 0o600))
+		}
+		t.Chdir(dir)
+		for _, name := range []string{"a.xsd", "./a.xsd", filepath.Join(dir, "a.xsd")} {
+			_, err := LoadXSDSchema(name)
+			require.NoError(t, err, name)
+		}
+	})
+}
+
+func TestXSDBooleanAttributesAndDefaults(t *testing.T) {
+	s := mustXSD(t, xsdWrap(`<xs:element name="r"><xs:complexType><xs:sequence>
+<xs:element name="n" type="xs:int" nillable="1" minOccurs="0"/>
+<xs:element name="d" type="xs:int" default="5" minOccurs="0"/>
+<xs:element name="m" minOccurs="0"><xs:complexType mixed="1"><xs:sequence/></xs:complexType></xs:element>
+</xs:sequence></xs:complexType></xs:element>`))
+	require.NoError(t, s.Validate(`<r xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><n xsi:nil="1"/><d/><m>text</m></r>`))
+	assertXSDInvalid(t, s, `<r><n/></r>`, "")
+	assertXSDInvalid(t, s, `<r><d>x</d></r>`, "")
+
+	_, err := ParseXSDSchema([]byte(xsdWrap(`<xs:element name="e" type="xs:int" default="1" fixed="2"/>`)))
+	assert.Error(t, err)
+}
+
+func TestXSDUnicodePatterns(t *testing.T) {
+	for _, tc := range []struct{ pattern, valid, invalid string }{
+		{`\w+`, "Genève", "a b"},
+		{`[\w-]+`, "Saint-Légier", "a.b"},
+		{`\W`, ".", "é"},
+		{`[\W]`, " ", "é"},
+		{`\d+`, "٣4", "a"},
+		{`\D+`, "é", "5"},
+	} {
+		s := mustXSD(t, xsdWrap(`<xs:element name="c"><xs:simpleType><xs:restriction base="xs:string"><xs:pattern value="`+tc.pattern+`"/></xs:restriction></xs:simpleType></xs:element>`))
+		assert.NoError(t, s.Validate("<c>"+tc.valid+"</c>"), tc.pattern)
+		assertXSDInvalid(t, s, "<c>"+tc.invalid+"</c>", "pattern")
+	}
+}
+
+func TestXSDRangeFacetsOnDatesAndDurations(t *testing.T) {
+	for _, tc := range []struct{ typ, facet, limit, valid, invalid string }{
+		{"gYear", "minInclusive", "2000", "2000", "1999"},
+		{"gYear", "maxExclusive", "-0100", "-0101", "0050"},
+		{"gYearMonth", "maxInclusive", "2026-06", "2026-06", "2026-07"},
+		{"gMonth", "minExclusive", "--03", "--04", "--03"},
+		{"gMonthDay", "maxInclusive", "--02-29", "--02-29", "--03-01"},
+		{"gDay", "minInclusive", "---15", "---15", "---14"},
+		{"duration", "maxInclusive", "P1D", "PT24H", "PT24H0.5S"},
+		{"duration", "minInclusive", "P1M", "P32D", "P27D"},
+		{"duration", "minInclusive", "P1M", "P1M", "P30D"}, // undetermined order
+		{"duration", "minExclusive", "-PT1S", "-PT0.5S", "-PT1.5S"},
+	} {
+		s := mustXSD(t, xsdWrap(`<xs:element name="c"><xs:simpleType><xs:restriction base="xs:`+tc.typ+`"><xs:`+tc.facet+` value="`+tc.limit+`"/></xs:restriction></xs:simpleType></xs:element>`))
+		assert.NoError(t, s.Validate("<c>"+tc.valid+"</c>"), "%+v", tc)
+		assertXSDInvalid(t, s, "<c>"+tc.invalid+"</c>", "")
+	}
+	_, err := ParseXSDSchema([]byte(xsdWrap(`<xs:element name="c"><xs:simpleType><xs:restriction base="xs:string"><xs:minInclusive value="a"/></xs:restriction></xs:simpleType></xs:element>`)))
+	assert.ErrorContains(t, err, "not applicable")
+}
+
+func TestXSDCompareDecimals(t *testing.T) {
+	ordered := []string{"-10", "-9.5", "-9.45", "-0.1", "0", "0.05", ".5", "1", "1.01", "2", "10", "99999999999999999999"}
+	for i, a := range ordered {
+		for j, b := range ordered {
+			assert.Equal(t, cmp.Compare(i, j), xsdCompareDecimals(a, b), "%s <> %s", a, b)
+		}
+	}
+	for _, equal := range [][2]string{{"0", "-0.00"}, {"+1", "001.0"}, {".50", "0.5"}, {"3.", "3"}} {
+		assert.Zero(t, xsdCompareDecimals(equal[0], equal[1]), "%v", equal)
+	}
+}
+
+func TestXSDHugeNumbersAreValidatedInLinearTime(t *testing.T) {
+	s := mustXSD(t, xsdWrap(`<xs:element name="r"><xs:complexType><xs:choice><xs:element name="i" type="xs:int"/><xs:element name="d"><xs:simpleType><xs:restriction base="xs:decimal"><xs:maxInclusive value="10"/></xs:restriction></xs:simpleType></xs:element></xs:choice></xs:complexType></xs:element>`))
+	digits := strings.Repeat("9", 8<<20)
+	start := time.Now()
+	for _, name := range []string{"i", "d"} {
+		err := s.Validate("<r><" + name + ">" + digits + "</" + name + "></r>")
+		require.ErrorIs(t, err, ErrSchemaValidation)
+		assert.Less(t, len(err.Error()), 4096, "the message must not repeat the whole value")
+	}
+	assert.Less(t, time.Since(start), 20*time.Second)
 }
