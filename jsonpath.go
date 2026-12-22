@@ -56,10 +56,7 @@ func (e *JSONPathExpression) EvaluateAsString(exchange *Exchange) (string, error
 	if val == nil {
 		return "", nil
 	}
-	if str, ok := val.(string); ok {
-		return str, nil
-	}
-	return fmt.Sprintf("%v", val), nil
+	return FormatValue(val), nil
 }
 
 // EvaluateJSONPath parses and evaluates a JSONPath string against an arbitrary Go value or JSON payload.
@@ -88,18 +85,18 @@ func normalizeJSONSource(source any) (any, error) {
 
 	switch v := source.(type) {
 	case []byte:
-		var parsed any
-		if err := json.Unmarshal(v, &parsed); err != nil {
+		parsed, err := decodeJSON(v)
+		if err != nil {
 			return nil, fmt.Errorf("failed to parse JSON bytes: %w", err)
 		}
 		return parsed, nil
 	case string:
-		trimmed := strings.TrimSpace(v)
+		trimmed := strings.TrimSpace(strings.TrimPrefix(v, string(utf8BOM)))
 		if len(trimmed) == 0 {
 			return nil, nil
 		}
-		var parsed any
-		if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		parsed, err := decodeJSON([]byte(trimmed))
+		if err != nil {
 			return nil, fmt.Errorf("failed to parse JSON string: %w", err)
 		}
 		return parsed, nil
@@ -108,12 +105,12 @@ func normalizeJSONSource(source any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		var parsed any
-		if err := json.Unmarshal(b, &parsed); err != nil {
+		parsed, err := decodeJSON(b)
+		if err != nil {
 			return nil, fmt.Errorf("failed to parse JSON reader: %w", err)
 		}
 		return parsed, nil
-	case map[string]any, []any, bool, float64, int, int64:
+	case map[string]any, []any, bool, float64, int, int64, json.Number:
 		return source, nil
 	default:
 		// Convert struct or other Go type to generic map/slice via JSON marshal/unmarshal
@@ -121,8 +118,8 @@ func normalizeJSONSource(source any) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to serialize source to JSON: %w", err)
 		}
-		var parsed any
-		if err := json.Unmarshal(raw, &parsed); err != nil {
+		parsed, err := decodeJSON(raw)
+		if err != nil {
 			return nil, fmt.Errorf("failed to unmarshal JSON struct: %w", err)
 		}
 		return parsed, nil

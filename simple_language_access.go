@@ -638,7 +638,7 @@ func accessValueAtIndex(container interface{}, index interface{}) (interface{}, 
 		keyStr, ok := index.(string)
 		if !ok {
 			// Try to convert to string
-			keyStr = fmt.Sprintf("%v", index)
+			keyStr = FormatValue(index)
 		}
 		val, found := mapLookup(v, keyStr)
 		if !found {

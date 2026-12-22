@@ -79,7 +79,7 @@ func (f *RSSDataFormat) Unmarshal(_ *Exchange, body any) (any, error) {
 		return nil, fmt.Errorf("rss unmarshal expects XML string, []byte, or io.Reader: %w", err)
 	}
 
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := xml.NewDecoder(bytes.NewReader(trimUTF8BOM(data)))
 	decoder.Strict = true
 
 	var feed RSSFeed

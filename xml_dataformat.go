@@ -114,7 +114,7 @@ func (f *XMLDataFormat) Unmarshal(_ *Exchange, body any) (any, error) {
 		return nil, fmt.Errorf("xml unmarshal expects XML string, []byte, or io.Reader: %w", err)
 	}
 
-	trimmed := bytes.TrimSpace(data)
+	trimmed := bytes.TrimSpace(trimUTF8BOM(data))
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("xml unmarshal: empty payload")
 	}

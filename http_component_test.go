@@ -440,3 +440,42 @@ func TestHTTP_RedactsURIAndBlocksDowngradeRedirectAndStopsWithSlowReaderAndGzipD
 		assert.Equal(t, "gzip", gotAE, "http.Transport should manage Accept-Encoding automatically")
 	})
 }
+
+func TestJoinRequestHeader(t *testing.T) {
+	assert.Equal(t, "a", joinRequestHeader("X-Forwarded-For", []string{"a"}))
+	assert.Equal(t, "a, b", joinRequestHeader("X-Forwarded-For", []string{"a", "b"}))
+	assert.Equal(t, "a=1; b=2", joinRequestHeader("Cookie", []string{"a=1", "b=2"}))
+	assert.Equal(t, "Bearer x", joinRequestHeader("Authorization", []string{"Bearer x", "Bearer y"}))
+}
+
+func TestHTTPConsumer_RepeatedRequestHeaders(t *testing.T) {
+	received := make(chan any, 1)
+	uri := "http://" + getFreePort(t) + "/in"
+	ep, err := NewHTTPComponent().CreateEndpoint(uri)
+	require.NoError(t, err)
+	consumer, err := ep.CreateConsumer(ProcessorFunc(func(ex *Exchange) error {
+		value, _ := ex.GetIn().GetHeader("X-Forwarded-For")
+		received <- value
+		return nil
+	}))
+	require.NoError(t, err)
+	require.NoError(t, consumer.Start(context.Background()))
+	t.Cleanup(func() { _ = consumer.Stop() })
+
+	req, err := http.NewRequest(http.MethodPost, uri, nil)
+	require.NoError(t, err)
+	req.Header.Add("X-Forwarded-For", "10.0.0.1")
+	req.Header.Add("X-Forwarded-For", "10.0.0.2")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, "10.0.0.1, 10.0.0.2", <-received)
+	assert.Empty(t, resp.Header.Get("X-Forwarded-For"), "a joined request header is not echoed")
+}
+
+func TestHTTPComponent_TransportHonoursProxyAndHTTP2(t *testing.T) {
+	transport := NewHTTPComponent().client.Transport.(*http.Transport)
+	assert.NotNil(t, transport.Proxy)
+	assert.True(t, transport.ForceAttemptHTTP2)
+	assert.Positive(t, transport.IdleConnTimeout)
+}

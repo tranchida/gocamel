@@ -448,6 +448,9 @@ func templateFuncs() template.FuncMap {
 				return int(val)
 			case float64:
 				return int(val)
+			case json.Number:
+				i, _ := valueAsInt(val)
+				return i
 			case string:
 				var i int
 				fmt.Sscanf(val, "%d", &i)
@@ -459,6 +462,8 @@ func templateFuncs() template.FuncMap {
 			switch val := v.(type) {
 			case float64:
 				return val
+			case json.Number:
+				return toFloat64(val)
 			case int:
 				return float64(val)
 			case int64:
@@ -487,7 +492,7 @@ func templateJSON(v any) (template.HTML, error) {
 
 // toString converts any value to a string.
 func toString(v any) string {
-	return fmt.Sprintf("%v", v)
+	return FormatValue(v)
 }
 
 // confineTemplatePath resolves a CamelTemplatePath header against the

@@ -1054,7 +1054,7 @@ func (p *simpleParser) parseAnd() (simpleNode, error) {
 	}
 	defer p.leave()
 
-	left, err := p.parseEquality()
+	left, err := p.parseNot()
 	if err != nil {
 		return nil, err
 	}
@@ -1062,7 +1062,7 @@ func (p *simpleParser) parseAnd() (simpleNode, error) {
 		tok := p.peek()
 		if tok.kind == tokAnd || (tok.kind == tokIdent && tok.text == "and") {
 			p.consume()
-			right, err := p.parseEquality()
+			right, err := p.parseNot()
 			if err != nil {
 				return nil, err
 			}
@@ -1074,6 +1074,28 @@ func (p *simpleParser) parseAnd() (simpleNode, error) {
 		break
 	}
 	return left, nil
+}
+
+// parseNot handles the word form of the negation. Unlike "!", which binds to
+// the operand next to it, "not" negates the whole comparison that follows:
+// "not ${a} == 'x'" reads as "not (${a} == 'x')".
+func (p *simpleParser) parseNot() (simpleNode, error) {
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
+
+	tok := p.peek()
+	if tok.kind != tokIdent || tok.text != "not" {
+		return p.parseEquality()
+	}
+	p.consume()
+	operand, err := p.parseNot()
+	if err != nil {
+		return nil, err
+	}
+	_, oe := operand.span()
+	return &unaryNotNode{nodeSpan: nodeSpan{tok.start, oe}, operand: operand}, nil
 }
 
 func (p *simpleParser) parseEquality() (simpleNode, error) {
@@ -1548,6 +1570,11 @@ func (p *simpleParser) parsePrimary() (simpleNode, error) {
 
 	case tokNumber:
 		p.consume()
+		// An integer literal beyond 2^53 keeps its exact value: as a float64,
+		// 9007199254740993 would compare equal to ...992.
+		if i, err := strconv.ParseInt(tok.text, 10, 64); err == nil && (i > maxExactFloatInt || i < -maxExactFloatInt) {
+			return &literalNode{nodeSpan: nodeSpan{tok.start, tok.end}, val: i}, nil
+		}
 		num, err := strconv.ParseFloat(tok.text, 64)
 		if err != nil {
 			return nil, fmt.Errorf("invalid number %q: %w", tok.text, err)
@@ -1976,8 +2003,8 @@ func evalSimpleNode(node simpleNode, exchange *Exchange, sliceState *bracketSlic
 		if leftVal == nil || rightVal == nil {
 			return n.negate, nil
 		}
-		leftStr := fmt.Sprintf("%v", leftVal)
-		rightStr := fmt.Sprintf("%v", rightVal)
+		leftStr := FormatValue(leftVal)
+		rightStr := FormatValue(rightVal)
 		var matched bool
 		switch n.op {
 		case "contains":
@@ -2129,7 +2156,7 @@ func parseRandomMax(val interface{}) (int, bool) {
 }
 
 func extractInItems(rightVal interface{}) []string {
-	if s, ok := rightVal.(string); ok {
+	if s, ok := normalizeOperand(rightVal).(string); ok {
 		parts := strings.Split(s, ",")
 		for i, item := range parts {
 			parts[i] = strings.TrimSpace(item)
@@ -2140,18 +2167,18 @@ func extractInItems(rightVal interface{}) []string {
 	if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
 		items := make([]string, v.Len())
 		for i := 0; i < v.Len(); i++ {
-			items[i] = fmt.Sprintf("%v", v.Index(i).Interface())
+			items[i] = FormatValue(v.Index(i).Interface())
 		}
 		return items
 	}
-	return []string{fmt.Sprintf("%v", rightVal)}
+	return []string{FormatValue(rightVal)}
 }
 
 func parseNumericForRange(val interface{}) (float64, bool) {
 	if val == nil {
 		return 0, false
 	}
-	switch v := val.(type) {
+	switch v := normalizeOperand(val).(type) {
 	case string:
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {

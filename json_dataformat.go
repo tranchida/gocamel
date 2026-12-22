@@ -55,7 +55,9 @@ func JSONUnmarshalType(target any) JSONOption {
 	}
 }
 
-// JSONUseNumber causes the Decoder to unmarshal a number into an interface{} as a json.Number instead of as a float64.
+// JSONUseNumber causes the Decoder to unmarshal every number into an
+// interface{} as a json.Number instead of as a float64. Without it, only the
+// integers beyond 2^53, which a float64 would round, are json.Number.
 func JSONUseNumber(useNumber bool) JSONOption {
 	return func(f *JSONDataFormat) {
 		f.useNumber = useNumber
@@ -106,7 +108,7 @@ func (f *JSONDataFormat) Unmarshal(_ *Exchange, body any) (any, error) {
 		return nil, fmt.Errorf("json unmarshal expects JSON string, []byte, or io.Reader: %w", err)
 	}
 
-	trimmed := bytes.TrimSpace(data)
+	trimmed := bytes.TrimSpace(trimUTF8BOM(data))
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("json unmarshal: empty payload")
 	}
@@ -142,6 +144,13 @@ func (f *JSONDataFormat) Unmarshal(_ *Exchange, body any) (any, error) {
 	}
 
 	// Default unmarshalling into generic any
+	if !f.useNumber {
+		result, err := decodeJSON(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("json unmarshal failed: %w", err)
+		}
+		return result, nil
+	}
 	var result any
 	if err := decoder.Decode(&result); err != nil {
 		return nil, fmt.Errorf("json unmarshal failed: %w", err)

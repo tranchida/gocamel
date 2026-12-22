@@ -252,15 +252,15 @@ func (f *CSVDataFormat) readerForBody(body any) (io.Reader, error) {
 	case nil:
 		return strings.NewReader(""), nil
 	case string:
-		return strings.NewReader(v), nil
+		return strings.NewReader(strings.TrimPrefix(v, string(utf8BOM))), nil
 	case []byte:
-		return bytes.NewReader(v), nil
+		return bytes.NewReader(trimUTF8BOM(v)), nil
 	case io.Reader:
 		b, err := ReadLimited(v, DefaultMaxBodySize)
 		if err != nil {
 			return nil, fmt.Errorf("csv unmarshal: %w", err)
 		}
-		return bytes.NewReader(b), nil
+		return bytes.NewReader(trimUTF8BOM(b)), nil
 	default:
 		return nil, fmt.Errorf("csv unmarshal: unsupported body type %T", body)
 	}
@@ -432,7 +432,7 @@ func stringifyCSVValue(value any) string {
 	if value == nil {
 		return ""
 	}
-	return fmt.Sprint(value)
+	return FormatValue(value)
 }
 
 func rowsFromStructs(body any, headers []string) ([][]string, []string, bool) {
