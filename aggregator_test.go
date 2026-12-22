@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,3 +283,61 @@ func TestAggregator_ValidatorNilStrategyKeyLocksCleanupAndStandaloneStop(t *test
 		}
 	})
 }
+
+// flakyAggregationRepository fails a given number of Get and Remove calls once
+// armed.
+type flakyAggregationRepository struct {
+	AggregationRepository
+	getFailures, removeFailures atomic.Int32
+}
+
+func (r *flakyAggregationRepository) Get(ctx context.Context, key string) (*Exchange, error) {
+	if r.getFailures.Add(-1) >= 0 {
+		return nil, errors.New("database is restarting")
+	}
+	return r.AggregationRepository.Get(ctx, key)
+}
+
+func (r *flakyAggregationRepository) Remove(ctx context.Context, key string) error {
+	if r.removeFailures.Add(-1) >= 0 {
+		return errors.New("database is restarting")
+	}
+	return r.AggregationRepository.Remove(ctx, key)
+}
+
+func TestAggregator_TimeoutCompletionSurvivesRepositoryErrors(t *testing.T) {
+	repo := &flakyAggregationRepository{AggregationRepository: NewMemoryAggregationRepository()}
+	completed := make(chan *Exchange, 2)
+	agg := NewAggregator(func(*Exchange) string { return "k" }, keepLatest{}, repo).
+		SetCompletionTimeout(20 * time.Millisecond)
+	agg.configureTimeout(context.Background(), ProcessorFunc(func(ex *Exchange) error {
+		completed <- ex
+		return nil
+	}))
+	t.Cleanup(func() { _ = agg.Stop() })
+
+	ex := NewExchange(context.Background())
+	ex.GetIn().SetBody("payload")
+	require.ErrorIs(t, agg.Process(ex), ErrStopRouting)
+	repo.getFailures.Store(2)
+	repo.removeFailures.Store(1)
+
+	select {
+	case got := <-completed:
+		assert.Equal(t, "payload", got.GetIn().GetBody())
+	case <-time.After(5 * time.Second):
+		t.Fatal("the group was never completed after a transient repository error")
+	}
+	// The key state is released once the group is complete.
+	_, held := agg.keyLocks.Load("k")
+	assert.False(t, held)
+	select {
+	case <-completed:
+		t.Fatal("the group was completed twice")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+type keepLatest struct{}
+
+func (keepLatest) Aggregate(_, newExchange *Exchange) *Exchange { return newExchange }
