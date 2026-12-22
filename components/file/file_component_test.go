@@ -2,12 +2,16 @@ package file
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -77,10 +81,13 @@ func TestFileProducer_RejectsUnsupportedBody(t *testing.T) {
 	prod, _ := ep.CreateProducer()
 
 	ex := gocamel.NewExchange(context.Background())
-	ex.SetBody(42)
-	if err := prod.Send(ex); err == nil {
-		t.Error("expected an error for an int body")
+	for _, body := range []any{nil, map[string]any{"a": 1}} {
+		ex.SetBody(body)
+		if err := prod.Send(ex); err == nil {
+			t.Errorf("expected an error for a %T body", body)
+		}
 	}
+	assert.NoFileExists(t, filepath.Join(dir, "x.txt"))
 }
 
 // waitForStableFile must not report a file as ready while it is still growing.
@@ -787,4 +794,176 @@ func TestFileProducer_FileExistModesAndLifecycle(t *testing.T) {
 	if string(gotExist) != "original" {
 		t.Fatalf("Ignore mode modified existing file: got %q, want %q", gotExist, "original")
 	}
+}
+
+// recorder keeps the CamelFileName and the body of the consumed files.
+type recorder struct {
+	mu    sync.Mutex
+	files map[string]string
+}
+
+func (r *recorder) Process(exchange *gocamel.Exchange) error {
+	name, _ := exchange.GetHeaderAsString(gocamel.CamelFileName)
+	body := gocamel.FormatValue(exchange.GetIn().GetBody())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.files == nil {
+		r.files = make(map[string]string)
+	}
+	r.files[name] += body
+	return nil
+}
+
+func (r *recorder) snapshot() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.files)
+}
+
+func startConsumer(t *testing.T, uri string, processor gocamel.Processor) {
+	t.Helper()
+	ep, err := NewFileComponent().CreateEndpoint(uri)
+	require.NoError(t, err)
+	consumer, err := ep.CreateConsumer(processor)
+	require.NoError(t, err)
+	require.NoError(t, consumer.Start(t.Context()))
+	t.Cleanup(func() { _ = consumer.Stop() })
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func TestFileEndpoint_OpaqueRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for uri, want := range map[string]string{
+		"file:errors/":            "errors",
+		"file:errors/?move=.done": "errors",
+		"file:in%20box/sub":       "in box/sub",
+	} {
+		ep, err := NewFileComponent().CreateEndpoint(uri)
+		require.NoError(t, err, uri)
+		assert.Equal(t, filepath.FromSlash(want), ep.(*FileEndpoint).path, uri)
+	}
+	_, err := NewFileComponent().CreateEndpoint("file:../errors")
+	require.Error(t, err)
+
+	ep, err := NewFileComponent().CreateEndpoint("file:errors/")
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+	ex := gocamel.NewExchange(t.Context())
+	ex.GetIn().SetBody("x")
+	ex.GetIn().SetHeader(gocamel.CamelFileName, "a.txt")
+	require.NoError(t, producer.Send(ex))
+	content, err := os.ReadFile("errors/a.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "x", string(content))
+}
+
+func TestFileEndpoint_RejectsUnknownOptionValues(t *testing.T) {
+	for _, query := range []string{"fileExist=Overwrite", "readLock=change"} {
+		_, err := NewFileComponent().CreateEndpoint("file:///tmp/x?" + query)
+		assert.Error(t, err, query)
+	}
+}
+
+// A lower-case fileExist used to be ignored, which overwrote the file.
+func TestFileProducer_FileExistIgnoresCase(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.txt"), "old")
+	ep, err := NewFileComponent().CreateEndpoint("file://" + dir + "?fileExist=fail")
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+	ex := gocamel.NewExchange(t.Context())
+	ex.GetIn().SetBody("new")
+	ex.GetIn().SetHeader(gocamel.CamelFileName, "a.txt")
+	require.Error(t, producer.Send(ex))
+	content, err := os.ReadFile(filepath.Join(dir, "a.txt")) // #nosec G304 -- test file
+	require.NoError(t, err)
+	assert.Equal(t, "old", string(content))
+}
+
+// CamelFileName was the base name: files with the same name in two directories
+// overwrote each other when a recursive route copied a tree.
+func TestFileConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
+	in, out := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(in, "a", "x.txt"), "A")
+	writeFile(t, filepath.Join(in, "b", "x.txt"), "B")
+	writeFile(t, filepath.Join(in, "x.txt"), "root")
+	ep, err := NewFileComponent().CreateEndpoint("file://" + out)
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+
+	startConsumer(t, "file://"+in+"?recursive=true&delete=true&include=x.*", gocamel.ProcessorFunc(producer.Send))
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		for name, want := range map[string]string{"a/x.txt": "A", "b/x.txt": "B", "x.txt": "root"} {
+			content, err := os.ReadFile(filepath.Join(out, name)) // #nosec G304 -- test file
+			assert.NoError(c, err)
+			assert.Equal(c, want, string(content))
+			assert.NoFileExists(c, filepath.Join(in, name))
+		}
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
+// The files of a directory created or moved into the watched tree before the
+// consumer could watch it were never consumed.
+func TestFileConsumer_RecursiveScansNewDirectories(t *testing.T) {
+	in, staging := t.TempDir(), t.TempDir()
+	for _, name := range []string{"1.txt", "2.txt", "deep/er/3.txt"} {
+		writeFile(t, filepath.Join(staging, "batch", name), name)
+	}
+	files := &recorder{}
+	startConsumer(t, "file://"+in+"?recursive=true&noop=true", files)
+
+	require.NoError(t, os.Rename(filepath.Join(staging, "batch"), filepath.Join(in, "batch")))
+	want := map[string]string{"batch/1.txt": "1.txt", "batch/2.txt": "2.txt", "batch/deep/er/3.txt": "deep/er/3.txt"}
+	assert.Eventually(t, func() bool { return maps.Equal(want, files.snapshot()) }, 10*time.Second, 20*time.Millisecond)
+
+	// The nested directories are watched from now on.
+	writeFile(t, filepath.Join(in, "batch", "deep", "er", "late.txt"), "late")
+	want["batch/deep/er/late.txt"] = "late"
+	assert.Eventually(t, func() bool { return maps.Equal(want, files.snapshot()) }, 10*time.Second, 20*time.Millisecond)
+}
+
+// The initial scan ignored the read lock and consumed (then deleted) a file
+// that was still being written.
+func TestFileConsumer_InitialScanHonoursReadLock(t *testing.T) {
+	in := t.TempDir()
+	path := filepath.Join(in, "big.txt")
+	file, err := os.Create(path) // #nosec G304 -- test file
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+	_, err = file.WriteString("0")
+	require.NoError(t, err)
+
+	files := &recorder{}
+	startConsumer(t, "file://"+in+"?delete=true&readLock=changed&readLockCheckInterval=300ms", files)
+	want := "0"
+	for range 20 {
+		time.Sleep(50 * time.Millisecond) // a slow writer
+		_, err = file.WriteString("1")
+		require.NoError(t, err)
+		want += "1"
+	}
+	assert.Eventually(t, func() bool { return len(files.snapshot()) > 0 }, 10*time.Second, 20*time.Millisecond)
+	assert.Equal(t, map[string]string{"big.txt": want}, files.snapshot())
+}
+
+// A backlog waits for one read lock interval, not for one per file.
+func TestFileConsumer_InitialScanSamplesTheBacklogOnce(t *testing.T) {
+	in := t.TempDir()
+	for i := range 30 {
+		writeFile(t, filepath.Join(in, strconv.Itoa(i)), "x")
+	}
+	files := &recorder{}
+	start := time.Now()
+	startConsumer(t, "file://"+in+"?noop=true&readLockCheckInterval=500ms", files)
+	require.Eventually(t, func() bool { return len(files.snapshot()) == 30 }, 14*time.Second, 20*time.Millisecond)
+	assert.Less(t, time.Since(start), 10*time.Second)
 }

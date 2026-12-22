@@ -204,7 +204,7 @@ func TestFileConsumer_RejectsSymlinkSwapDuringWaitForStable(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		fc.ingest(context.Background(), target, opts, true)
+		fc.ingest(context.Background(), target, opts, nil)
 	}()
 
 	// Wait until WaitForStable is actively polling on the 0-byte file, then
@@ -245,7 +245,7 @@ func TestFileConsumer_EnforcesMaxSizeAfterWaitForStable(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		fc.ingest(context.Background(), target, opts, true)
+		fc.ingest(context.Background(), target, opts, nil)
 	}()
 
 	// Grow the 0-byte file past DefaultMaxBodySize while WaitForStable polls.
@@ -665,7 +665,7 @@ func TestFileConsumer_RejectsSymlinkedSubdirAndInvalidRegex(t *testing.T) {
 
 	fc := consumer.(*FileConsumer)
 	opts := gocamel.ParsePollingOptions(fc.url)
-	fc.ingest(context.Background(), filepath.Join(watchDir, "escape", "secret.txt"), opts, false)
+	fc.ingest(context.Background(), filepath.Join(watchDir, "escape", "secret.txt"), opts, nil)
 	assert.Zero(t, processed.Load(), "file reached through symlinked subdirectory must be rejected")
 
 	// Invalid regex fails closed (Task 14).
@@ -679,7 +679,7 @@ func TestFileConsumer_RejectsSymlinkedSubdirAndInvalidRegex(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	fcBad := consumerBad.(*FileConsumer)
-	fcBad.ingest(context.Background(), filepath.Join(watchDir, "ok.txt"), gocamel.ParsePollingOptions(fcBad.url), false)
+	fcBad.ingest(context.Background(), filepath.Join(watchDir, "ok.txt"), gocamel.ParsePollingOptions(fcBad.url), nil)
 	assert.Zero(t, processedBad.Load(), "invalid include regex must fail closed")
 }
 

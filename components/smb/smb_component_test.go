@@ -1059,7 +1059,7 @@ func TestSMBConsumer_MoveSubdirAndSkipSymlinksAndRecursiveMoveDirAndLifecycle(t 
 			mu.Lock()
 			seen[name]++
 			mu.Unlock()
-			if name == "b.txt" {
+			if name == "sub/b.txt" {
 				return errors.New("boom")
 			}
 			return nil
@@ -1087,7 +1087,7 @@ func TestSMBConsumer_MoveSubdirAndSkipSymlinksAndRecursiveMoveDirAndLifecycle(t 
 			t.Fatalf("expected a.txt in .done and b.txt in .error")
 		}
 		mu.Lock()
-		if seen["a.txt"] != 1 || seen["b.txt"] != 1 || seen["already.txt"] != 0 || seen["older.txt"] != 0 || seen["failed.txt"] != 0 {
+		if len(seen) != 2 || seen["a.txt"] != 1 || seen["sub/b.txt"] != 1 {
 			t.Fatalf("unexpected seen counts: %+v", seen)
 		}
 		mu.Unlock()
@@ -1516,7 +1516,7 @@ func TestSMBProducer_EdgeCasesReconnectAndDisconnect(t *testing.T) {
 
 	exBadBody := gocamel.NewExchange(context.Background())
 	exBadBody.GetIn().SetHeader(gocamel.CamelFileName, "x.txt")
-	exBadBody.SetBody(12345)
+	exBadBody.SetBody(map[string]any{"a": 1})
 	if err := prodRoot.Send(exBadBody); err == nil {
 		t.Fatal("expected error for unsupported body type")
 	}
@@ -1997,4 +1997,127 @@ func TestSMBConsumer_ReadLocksAndPostProcessingEdgeCases(t *testing.T) {
 			t.Fatalf("Stop after parent cancel: %v", err)
 		}
 	})
+}
+
+func TestRelativeName(t *testing.T) {
+	for _, tc := range [][3]string{
+		{".", "a.txt", "a.txt"},
+		{"/", "/sub/a.txt", "sub/a.txt"},
+		{"in", "in/a.txt", "a.txt"},
+		{"/in/", "/in/sub/er/a.txt", "sub/er/a.txt"},
+		{`in\box`, `in\box\sub\a.txt`, "sub/a.txt"},
+	} {
+		if got := relativeName(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("relativeName(%q, %q) = %q, want %q", tc[0], tc[1], got, tc[2])
+		}
+	}
+}
+
+func TestEndpoint_RejectsUnknownOptionValues(t *testing.T) {
+	for _, query := range []string{"fileExist=Overwrite", "readLock=change"} {
+		if _, err := NewSMBComponent().CreateEndpoint("smb://localhost/share/in?" + query); err == nil {
+			t.Errorf("%s: expected an error", query)
+		}
+	}
+}
+
+// connectedShare fails, like the SMB library, once its connection is closed.
+type connectedShare struct {
+	*fakeSMBShare
+	conn net.Conn
+}
+
+func (s *connectedShare) Remove(name string) error {
+	if err := s.conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		return err
+	}
+	return s.fakeSMBShare.Remove(name)
+}
+
+func consumeSMB(t *testing.T, share *fakeSMBShare, query string, processor gocamel.Processor) gocamel.Consumer {
+	t.Helper()
+	ep, err := NewSMBComponent().CreateEndpoint("smb://example.com/share/in?initialDelay=0s&delay=1h&" + query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.(*SMBEndpoint).connectFn = func(_ context.Context, onDial func(net.Conn)) (*smbConn, error) {
+		client, server := net.Pipe()
+		t.Cleanup(func() { _ = server.Close() })
+		onDial(client)
+		return &smbConn{tcp: client, share: &connectedShare{share, client}}, nil
+	}
+	consumer, err := ep.CreateConsumer(processor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := consumer.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = consumer.Stop() })
+	return consumer
+}
+
+// Stopping used to close the connection under the exchange in progress: the
+// file was processed but not deleted, and processed again after a restart.
+func TestSMBConsumer_StopLetsTheCurrentFileFinish(t *testing.T) {
+	for _, query := range []string{"delete=true", "delete=true&disconnect=true", "delete=true&readLock=rename", "delete=true&readLock=markerFile"} {
+		t.Run(query, func(t *testing.T) {
+			share := newFakeSMBShare()
+			share.seedFile("in\\a.txt", "one")
+			share.seedFile("in\\b.txt", "two")
+			started, release := make(chan struct{}), make(chan struct{})
+			var routed atomic.Int32
+			consumer := consumeSMB(t, share, query, gocamel.ProcessorFunc(func(*gocamel.Exchange) error {
+				if routed.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return nil
+			}))
+			<-started
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- consumer.Stop() }()
+			select {
+			case <-stopped:
+				t.Fatal("Stop did not wait for the exchange")
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(release)
+			if err := <-stopped; err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"a.txt", "a.txt.camelLock", "a.txt.camelExclusiveReadLock"} {
+				if share.exists("in\\" + name) {
+					t.Errorf("%s is still on the share", name)
+				}
+			}
+			if !share.exists("in\\b.txt") || routed.Load() != 1 {
+				t.Errorf("another file was consumed once stopped (%d routed)", routed.Load())
+			}
+		})
+	}
+}
+
+func TestSMBConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
+	share := newFakeSMBShare()
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		share.seedFile("in\\"+strings.ReplaceAll(name, "/", "\\"), name)
+	}
+	received := make(chan [2]string, 10)
+	consumeSMB(t, share, "recursive=true&include=^x", gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
+		name, _ := ex.GetHeaderAsString(gocamel.CamelFileName)
+		received <- [2]string{name, gocamel.FormatValue(ex.GetIn().GetBody())}
+		return nil
+	}))
+	for range 3 {
+		select {
+		case got := <-received:
+			if got[0] != got[1] {
+				t.Errorf("CamelFileName = %q, want %q", got[0], got[1])
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing file")
+		}
+	}
 }

@@ -47,10 +47,10 @@ func TestFileConsumer_SeenMapIsBounded(t *testing.T) {
 	opts := gocamel.ParsePollingOptions(fc.url)
 	before := len(received)
 	// A recently-seen, unchanged file is still deduplicated.
-	fc.ingest(context.Background(), paths[files-1], opts, false)
+	fc.ingest(context.Background(), paths[files-1], opts, nil)
 	assert.Len(t, received, before, "recently seen file must not be re-ingested")
 
 	// The oldest entry was evicted, so it is ingested again.
-	fc.ingest(context.Background(), paths[0], opts, false)
+	fc.ingest(context.Background(), paths[0], opts, nil)
 	assert.Len(t, received, before+1, "evicted entry is forgotten")
 }
