@@ -333,7 +333,7 @@ func (b *RouteBuilder) ErrorHandler(handler ErrorHandler) *RouteBuilder {
 //
 //	route, err := ctx.CreateRouteBuilder().
 //	    From("direct:start").
-//	    DeadLetterChannel("file:errors", MaxRedeliveries(3), RedeliveryDelay(2*time.Second)).
+//	    DeadLetterChannel("direct:errors", MaxRedeliveries(3), RedeliveryDelay(2*time.Second)).
 //	    ProcessFunc(myProcessor).
 //	    Build()
 func (b *RouteBuilder) DeadLetterChannel(deadLetterURI string, opts ...DeadLetterChannelOption) *RouteBuilder {

@@ -119,9 +119,12 @@ func TestMessageText(t *testing.T) {
 		{nil, ""},
 	}
 	for _, tc := range tests {
-		if got := messageText(tc.body); got != tc.want {
-			t.Errorf("messageText(%#v) = %q, want %q", tc.body, got, tc.want)
+		if got, err := messageText(tc.body); err != nil || got != tc.want {
+			t.Errorf("messageText(%#v) = %q, %v, want %q", tc.body, got, err, tc.want)
 		}
+	}
+	if got, err := messageText(map[string]any{"a": 1}); err == nil {
+		t.Errorf("a map was sent as %q", got)
 	}
 }
 

@@ -389,7 +389,7 @@ func (p *SFTPProducer) Send(exchange *gocamel.Exchange) (err error) {
 	remotePath := p.endpoint.url.Path
 	if remotePath == "" || remotePath == "/" {
 		if name, ok := exchange.GetIn().GetHeader(gocamel.CamelFileName); ok && name != nil {
-			nameStr := fmt.Sprintf("%v", name)
+			nameStr := gocamel.FormatValue(name)
 			if cleanName := path.Clean(strings.ReplaceAll(nameStr, "\\", "/")); cleanName == "." || cleanName == "/" || cleanName == "" {
 				return fmt.Errorf("sftp: invalid CamelFileName: %q", nameStr)
 			}
@@ -403,7 +403,7 @@ func (p *SFTPProducer) Send(exchange *gocamel.Exchange) (err error) {
 		}
 	} else if strings.HasSuffix(remotePath, "/") {
 		if name, ok := exchange.GetIn().GetHeader(gocamel.CamelFileName); ok && name != nil {
-			nameStr := fmt.Sprintf("%v", name)
+			nameStr := gocamel.FormatValue(name)
 			if cleanName := path.Clean(strings.ReplaceAll(nameStr, "\\", "/")); cleanName == "." || cleanName == "/" || cleanName == "" {
 				return fmt.Errorf("sftp: invalid CamelFileName: %q", nameStr)
 			}

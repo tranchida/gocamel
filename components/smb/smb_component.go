@@ -444,7 +444,7 @@ func (p *SMBProducer) Send(exchange *gocamel.Exchange) (err error) {
 		if !ok || name == nil {
 			return fmt.Errorf("no file name (CamelFileName) specified for SMB")
 		}
-		nameStr := fmt.Sprintf("%v", name)
+		nameStr := gocamel.FormatValue(name)
 		if containsControlChar(nameStr) {
 			return fmt.Errorf("smb: invalid CamelFileName: contains control character")
 		}

@@ -169,7 +169,7 @@ func (p *FileProducer) Send(exchange *gocamel.Exchange) error {
 		if !ok || fileName == nil {
 			return fmt.Errorf("file producer: %s header is required when endpoint path %q is a directory", gocamel.CamelFileName, p.path)
 		}
-		name := fmt.Sprintf("%v", fileName)
+		name := gocamel.FormatValue(fileName)
 		if err := confinedFileName(name); err != nil {
 			return err
 		}

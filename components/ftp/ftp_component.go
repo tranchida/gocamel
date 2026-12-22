@@ -529,7 +529,7 @@ func (p *FTPProducer) Send(exchange *gocamel.Exchange) (err error) {
 			}
 			return fmt.Errorf("path is a directory but CamelFileName is not specified")
 		}
-		nameStr := fmt.Sprintf("%v", name)
+		nameStr := gocamel.FormatValue(name)
 		if containsControlChar(nameStr) {
 			return fmt.Errorf("ftp: invalid CamelFileName: contains control character")
 		}

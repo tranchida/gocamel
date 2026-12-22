@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	sdkopenai "github.com/sashabaranov/go-openai"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -470,4 +469,23 @@ func TestOpenAI_ReadsOpenAIAPIKeyEnvAndBlocksRedirectAndRejectsNilBody(t *testin
 			t.Fatal("expected repeated error after limit exceeded")
 		}
 	})
+}
+
+func TestOpenAIProducer_RejectsUnsupportedBody(t *testing.T) {
+	ep, err := NewOpenAIComponent().CreateEndpoint("openai:chat?model=gpt-4&apiKey=k&baseURL=" + url.QueryEscape("http://127.0.0.1:1/v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := ep.CreateProducer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := producer.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ex := gocamel.NewExchange(context.Background())
+	ex.SetBody(map[string]any{"a": 1})
+	if err := producer.Send(ex); err == nil || !strings.Contains(err.Error(), "unsupported body type") {
+		t.Errorf("Send = %v, want an unsupported body error", err)
+	}
 }

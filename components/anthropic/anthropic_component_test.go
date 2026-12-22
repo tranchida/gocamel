@@ -17,7 +17,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -639,3 +638,11 @@ func TestAnthropic_RefusesRedirectAndIgnoresAmbientEnvAndAppliesTemperatureAndRe
 type stringerVal string
 
 func (s stringerVal) String() string { return string(s) }
+
+func TestAnthropicProducer_RejectsUnsupportedBody(t *testing.T) {
+	prompt, err := bodyAsString(strings.NewReader("from a reader"))
+	require.NoError(t, err)
+	assert.Equal(t, "from a reader", prompt)
+	_, err = bodyAsString(map[string]any{"a": 1})
+	assert.ErrorContains(t, err, "unsupported body type")
+}
