@@ -552,6 +552,13 @@ func relativeName(root, file string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(file, root), "/")
 }
 
+// moveTarget returns the directory where a consumed file is moved: the
+// subdirectory of dir that matches the one it was in, or files with the same
+// name in two directories would overwrite each other.
+func moveTarget(dir, name string) string {
+	return path.Join(strings.ReplaceAll(dir, "\\", "/"), path.Dir(name))
+}
+
 // SFTPConsumer represents an SFTP consumer
 type SFTPConsumer struct {
 	endpoint  *SFTPEndpoint
@@ -839,6 +846,7 @@ func (c *SFTPConsumer) releaseClients(sshClient *ssh.Client, sftpClient *sftp.Cl
 type sftpSynchronization struct {
 	client     *sftp.Client
 	path       string
+	name       string // path relative to the endpoint directory
 	lockPath   string
 	markerPath string
 	noop       bool
@@ -875,7 +883,7 @@ func (s *sftpSynchronization) OnComplete(exchange *gocamel.Exchange) {
 		return
 	}
 	if s.move != "" {
-		moveSFTPFile(s.client, effectivePath, s.move)
+		moveSFTPFile(s.client, effectivePath, moveTarget(s.move, s.name))
 	} else if s.delete {
 		if err := s.client.Remove(effectivePath); err != nil {
 			gocamel.LogError("SFTP file deletion error", "file", effectivePath, "error", err)
@@ -898,7 +906,7 @@ func (s *sftpSynchronization) OnFailure(exchange *gocamel.Exchange) {
 	}
 
 	if !s.noop && s.moveFailed != "" {
-		moveSFTPFile(s.client, effectivePath, s.moveFailed)
+		moveSFTPFile(s.client, effectivePath, moveTarget(s.moveFailed, s.name))
 	} else if s.lockPath != "" {
 		_ = s.client.Rename(s.lockPath, s.path)
 	}
@@ -1098,6 +1106,7 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 		lock := &sftpSynchronization{
 			client:     sftpClient,
 			path:       f.path,
+			name:       relativeName(rootPath, f.path),
 			lockPath:   lockPath,
 			markerPath: markerPath,
 			noop:       c.opts.Noop,

@@ -328,6 +328,13 @@ func relativeName(root, file string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(file, root), "/")
 }
 
+// moveTarget returns the directory where a consumed file is moved: the
+// subdirectory of dir that matches the one it was in, or files with the same
+// name in two directories would overwrite each other.
+func moveTarget(dir, name string) string {
+	return path.Join(strings.ReplaceAll(dir, "\\", "/"), path.Dir(name))
+}
+
 // trackedConn wraps a net.Conn so closing it invokes onClose exactly once,
 // removing closed control/data sockets from the consumer's active set.
 type trackedConn struct {
@@ -879,6 +886,7 @@ func (c *FTPConsumer) releaseConn(conn *ftp.ServerConn) {
 type ftpSynchronization struct {
 	conn       *ftp.ServerConn
 	path       string
+	name       string // path relative to the endpoint directory
 	lockPath   string
 	markerPath string
 	noop       bool
@@ -915,7 +923,7 @@ func (s *ftpSynchronization) OnComplete(exchange *gocamel.Exchange) {
 		return
 	}
 	if s.move != "" {
-		moveFTPFile(s.conn, effectivePath, s.move)
+		moveFTPFile(s.conn, effectivePath, moveTarget(s.move, s.name))
 	} else if s.delete {
 		if err := s.conn.Delete(effectivePath); err != nil {
 			gocamel.LogError("FTP file deletion error", "file", effectivePath, "error", err)
@@ -938,7 +946,7 @@ func (s *ftpSynchronization) OnFailure(exchange *gocamel.Exchange) {
 	}
 
 	if !s.noop && s.moveFailed != "" {
-		moveFTPFile(s.conn, effectivePath, s.moveFailed)
+		moveFTPFile(s.conn, effectivePath, moveTarget(s.moveFailed, s.name))
 	} else if s.lockPath != "" {
 		_ = s.conn.Rename(s.lockPath, s.path)
 	}
@@ -1120,6 +1128,7 @@ func (c *FTPConsumer) doPoll(ctx context.Context) {
 		lock := &ftpSynchronization{
 			conn:       conn,
 			path:       f.path,
+			name:       relativeName(rootPath, f.path),
 			lockPath:   lockPath,
 			markerPath: markerPath,
 			noop:       c.opts.Noop,

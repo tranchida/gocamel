@@ -1042,7 +1042,7 @@ func TestSFTPConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
 	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
 		srv.addFile(t, "/in/"+name, name)
 	}
-	ep, err := NewSFTPComponent().CreateEndpoint("sftp://" + srv.addr() + "/in?strictHostKeyChecking=false&initialDelay=0s&delay=1h&recursive=true&include=^x")
+	ep, err := NewSFTPComponent().CreateEndpoint("sftp://" + srv.addr() + "/in?strictHostKeyChecking=false&initialDelay=0s&delay=1h&recursive=true&include=^x&move=/done")
 	require.NoError(t, err)
 	received := make(chan [2]string, 10)
 	consumer, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
@@ -1060,6 +1060,11 @@ func TestSFTPConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("missing file")
 		}
+	}
+	require.NoError(t, consumer.Stop())
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		content, _ := srv.getFile("/done/" + name)
+		assert.Equal(t, name, content, "moved files must not overwrite each other")
 	}
 }
 

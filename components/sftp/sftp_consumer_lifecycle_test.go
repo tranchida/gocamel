@@ -450,7 +450,7 @@ func TestSFTPConsumer_SerializedLifecycleAtomicMarkerLockNoPosixClobberAndRecurs
 		t.Cleanup(func() { _ = consumer.Stop() })
 
 		require.Eventually(t, func() bool {
-			return srv.exists("/in/.done/a.txt") && srv.exists("/in/.error/b.txt")
+			return srv.exists("/in/.done/a.txt") && srv.exists("/in/.error/sub/b.txt")
 		}, 3*time.Second, 20*time.Millisecond)
 		require.Eventually(t, func() bool {
 			return len(srv.listedDirs()) >= 4

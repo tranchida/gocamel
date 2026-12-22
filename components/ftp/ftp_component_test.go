@@ -919,7 +919,7 @@ func TestFTPConsumer_SkipsMoveDirRecursiveAndMkdirAndMaxMessagesPerPoll(t *testi
 
 		require.Eventually(t, func() bool {
 			_, okDone := srv.getFile("in/.done/a.txt")
-			_, okErr := srv.getFile("in/.error/b.txt")
+			_, okErr := srv.getFile("in/.error/sub/b.txt")
 			return okDone && okErr
 		}, 3*time.Second, 20*time.Millisecond)
 
@@ -963,7 +963,7 @@ func TestFTPConsumer_SkipsMoveDirRecursiveAndMkdirAndMaxMessagesPerPoll(t *testi
 
 		require.Eventually(t, func() bool {
 			_, okDone := srv.getFile("in/.archive/done/a.txt")
-			_, okErr := srv.getFile("in/.archive/err/b.txt")
+			_, okErr := srv.getFile("in/.archive/err/sub/b.txt")
 			return okDone && okErr
 		}, 3*time.Second, 20*time.Millisecond)
 
@@ -1296,7 +1296,7 @@ func TestFTPConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
 	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
 		srv.addFile("/in/"+name, name)
 	}
-	ep, err := NewFTPComponent().CreateEndpoint("ftp://" + srv.addr() + "/in?initialDelay=0s&delay=1h&recursive=true&include=^x")
+	ep, err := NewFTPComponent().CreateEndpoint("ftp://" + srv.addr() + "/in?initialDelay=0s&delay=1h&recursive=true&include=^x&move=/done")
 	require.NoError(t, err)
 	received := make(chan [2]string, 10)
 	consumer, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
@@ -1314,6 +1314,11 @@ func TestFTPConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("missing file")
 		}
+	}
+	require.NoError(t, consumer.Stop())
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		content, _ := srv.getFile("done/" + name)
+		assert.Equal(t, name, content, "moved files must not overwrite each other")
 	}
 }
 

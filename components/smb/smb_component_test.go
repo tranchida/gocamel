@@ -1074,7 +1074,7 @@ func TestSMBConsumer_MoveSubdirAndSkipSymlinksAndRecursiveMoveDirAndLifecycle(t 
 
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			if share.exists("in\\.done\\a.txt") && share.exists("in\\.error\\b.txt") && len(share.getReadDirCalls()) >= 4 {
+			if share.exists("in\\.done\\a.txt") && share.exists("in\\.error\\sub\\b.txt") && len(share.getReadDirCalls()) >= 4 {
 				break
 			}
 			time.Sleep(15 * time.Millisecond)
@@ -1083,8 +1083,8 @@ func TestSMBConsumer_MoveSubdirAndSkipSymlinksAndRecursiveMoveDirAndLifecycle(t 
 			t.Fatalf("Stop: %v", err)
 		}
 
-		if !share.exists("in\\.done\\a.txt") || !share.exists("in\\.error\\b.txt") {
-			t.Fatalf("expected a.txt in .done and b.txt in .error")
+		if !share.exists("in\\.done\\a.txt") || !share.exists("in\\.error\\sub\\b.txt") {
+			t.Fatalf("expected a.txt in .done and sub/b.txt in .error")
 		}
 		mu.Lock()
 		if len(seen) != 2 || seen["a.txt"] != 1 || seen["sub/b.txt"] != 1 {
@@ -2105,7 +2105,7 @@ func TestSMBConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
 		share.seedFile("in\\"+strings.ReplaceAll(name, "/", "\\"), name)
 	}
 	received := make(chan [2]string, 10)
-	consumeSMB(t, share, "recursive=true&include=^x", gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
+	consumer := consumeSMB(t, share, "recursive=true&include=^x&move=done", gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
 		name, _ := ex.GetHeaderAsString(gocamel.CamelFileName)
 		received <- [2]string{name, gocamel.FormatValue(ex.GetIn().GetBody())}
 		return nil
@@ -2118,6 +2118,14 @@ func TestSMBConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("missing file")
+		}
+	}
+	if err := consumer.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		if content, _ := share.getFile("done\\" + strings.ReplaceAll(name, "/", "\\")); content != name {
+			t.Errorf("done/%s holds %q: moved files must not overwrite each other", name, content)
 		}
 	}
 }

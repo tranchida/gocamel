@@ -601,6 +601,13 @@ func relativeName(root, file string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(file, root), "/")
 }
 
+// moveTarget returns the directory where a consumed file is moved: the
+// subdirectory of dir that matches the one it was in, or files with the same
+// name in two directories would overwrite each other.
+func moveTarget(dir, name string) string {
+	return path.Join(strings.ReplaceAll(dir, "\\", "/"), path.Dir(name))
+}
+
 // SMBConsumer represents an SMB consumer.
 type SMBConsumer struct {
 	endpoint  *SMBEndpoint
@@ -914,6 +921,7 @@ func (c *SMBConsumer) listSMBFiles(ctx context.Context, share smbShare, dirPath 
 type smbSynchronization struct {
 	share      smbShare
 	path       string
+	name       string // path relative to the endpoint directory
 	lockPath   string
 	markerPath string
 	noop       bool
@@ -950,7 +958,7 @@ func (s *smbSynchronization) OnComplete(exchange *gocamel.Exchange) {
 		return
 	}
 	if s.move != "" {
-		moveSMBFile(s.share, effectivePath, s.move)
+		moveSMBFile(s.share, effectivePath, moveTarget(s.move, s.name))
 	} else if s.delete {
 		if err := s.share.Remove(effectivePath); err != nil {
 			gocamel.LogError("SMB file deletion error", "file", effectivePath, "error", err)
@@ -973,7 +981,7 @@ func (s *smbSynchronization) OnFailure(exchange *gocamel.Exchange) {
 	}
 
 	if !s.noop && s.moveFailed != "" {
-		moveSMBFile(s.share, effectivePath, s.moveFailed)
+		moveSMBFile(s.share, effectivePath, moveTarget(s.moveFailed, s.name))
 	} else if s.lockPath != "" {
 		_ = s.share.Rename(s.lockPath, s.path)
 	}
@@ -1093,6 +1101,7 @@ func (c *SMBConsumer) doPoll(ctx context.Context) {
 		lock := &smbSynchronization{
 			share:      sc.share,
 			path:       f.path,
+			name:       relativeName(rootPath, f.path),
 			lockPath:   lockPath,
 			markerPath: markerPath,
 			noop:       c.opts.Noop,
