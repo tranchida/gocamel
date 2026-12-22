@@ -21,7 +21,6 @@ import (
 
 	"github.com/go-stomp/stomp"
 	"github.com/go-stomp/stomp/frame"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -417,6 +416,41 @@ func (e *StompEndpoint) closeConn() {
 	_ = conn.MustDisconnect()
 }
 
+// reconnect replaces the shared producer connection lost, which the client
+// library has closed, and returns the new one. It dials outside the endpoint
+// lock, so that a slow broker blocks neither Stop nor the other producers.
+func (e *StompEndpoint) reconnect(ctx context.Context, lost *stomp.Conn) (*stomp.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.mu.Lock()
+	current := e.conn
+	e.mu.Unlock()
+	if current != nil && current != lost {
+		return current, nil // replaced by another producer
+	}
+
+	conn, err := e.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	e.mu.Lock()
+	switch {
+	case e.connUsers == 0:
+		current, err = nil, errors.New("stomp producer is stopped")
+	case e.conn != nil && e.conn != lost:
+		current = e.conn
+	default:
+		current, e.conn = conn, conn
+	}
+	e.mu.Unlock()
+	if current != conn {
+		_ = conn.MustDisconnect()
+	}
+	return current, err
+}
+
 // URI returns the endpoint URI with sensitive credentials masked.
 func (e *StompEndpoint) URI() string {
 	return gocamel.RedactURI(e.uri)
@@ -667,7 +701,7 @@ func (p *StompProducer) filterHeaders(exchange *gocamel.Exchange) ([]func(*frame
 		if p.endpoint.forwardHeaders != nil && !p.endpoint.forwardHeaders[lower] {
 			continue
 		}
-		valStr := fmt.Sprintf("%v", value)
+		valStr := gocamel.FormatValue(value)
 		if strings.ContainsRune(name, '\x00') || strings.ContainsRune(valStr, '\x00') {
 			return nil, fmt.Errorf("stomp: header %q contains null byte", name)
 		}
@@ -715,20 +749,21 @@ func (p *StompProducer) Send(exchange *gocamel.Exchange) error {
 		return err
 	}
 
-	body := exchange.In.GetBody()
-	var payload []byte
-	switch b := body.(type) {
-	case []byte:
-		payload = b
-	case string:
-		payload = []byte(b)
-	case nil:
-		payload = []byte{}
-	default:
-		payload = []byte(fmt.Sprintf("%v", b))
+	payload, err := gocamel.PayloadBytes(exchange.In.GetBody())
+	if err != nil {
+		return fmt.Errorf("stomp: %w", err)
 	}
 
-	if err := conn.Send(destination, contentType, payload, headerOpts...); err != nil {
+	err = conn.Send(destination, contentType, payload, headerOpts...)
+	if errors.Is(err, stomp.ErrAlreadyClosed) {
+		// The connection was lost earlier and nothing was written, so sending
+		// again cannot duplicate the message.
+		gocamel.LogWarn("stomp producer connection lost; reconnecting", "uri", p.endpoint.URI())
+		if conn, err = p.endpoint.reconnect(exchange.Context, conn); err == nil {
+			err = conn.Send(destination, contentType, payload, headerOpts...)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("stomp send error on destination %q: %w", destination, err)
 	}
 	return nil
