@@ -648,3 +648,26 @@ func TestSQLStoredComponent_CreateEndpoint_EagerValidation(t *testing.T) {
 	_, err = comp.CreateEndpoint("sql-stored://testdb?procedure=sp_test&allowHeaderOverride=yes")
 	assert.Error(t, err, "invalid boolean allowHeaderOverride must fail in CreateEndpoint")
 }
+
+func TestExtractStoredProcedureParameters_PositionalSlices(t *testing.T) {
+	for _, tc := range []struct {
+		body any
+		want []any
+	}{
+		{[]any{1, "a", nil}, []any{1, "a", nil}},
+		{[]string{"a", "b"}, []any{"a", "b"}},
+		{[]int{1, 2}, []any{1, 2}},
+		{[]byte("not parameters"), nil},
+		{"not parameters", nil},
+		{[]map[string]any{{"id": 1}}, nil},
+	} {
+		params, err := extractStoredProcedureParameters(exchangeWithBody(tc.body))
+		require.NoError(t, err)
+		_, args, err := buildCallStatement("p", params)
+		require.NoError(t, err)
+		assert.Len(t, args, len(tc.want), "%T", tc.body)
+		for i := range tc.want {
+			assert.Equal(t, tc.want[i], args[i], "%T", tc.body)
+		}
+	}
+}

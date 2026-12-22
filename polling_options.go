@@ -2,6 +2,7 @@ package gocamel
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -151,33 +152,73 @@ func ParsePollingOptions(u *url.URL) PollingOptions {
 	return opts
 }
 
-// ParseReadLockStrategy parses the readLock query parameter value.
+// ValidateFileOptions checks the options of a file-based endpoint (file, ftp,
+// sftp, smb) that select a behavior by name: fileExist and readLock. Such
+// components call it when an endpoint is created, so that a typo is reported
+// instead of selecting another behavior.
+func ValidateFileOptions(u *url.URL) error {
+	if val := strings.TrimSpace(GetConfigValue(u, "fileExist")); val != "" {
+		if _, ok := fileExistByName(val); !ok {
+			return fmt.Errorf("invalid fileExist %q: must be Override, Append, Fail or Ignore", val)
+		}
+	}
+	if val := strings.TrimSpace(GetConfigValue(u, "readLock")); val != "" {
+		if _, ok := readLockByName(val); !ok {
+			return fmt.Errorf("invalid readLock %q: must be none, changed, rename or markerFile", val)
+		}
+	}
+	return nil
+}
+
+// ParseReadLockStrategy parses the readLock query parameter value. An unknown
+// value gives ReadLockNone; ValidateFileOptions reports it.
 func ParseReadLockStrategy(val string) ReadLockStrategy {
+	strategy, ok := readLockByName(val)
+	if !ok && strings.TrimSpace(val) != "" {
+		LogWarn("polling options: ignoring unknown readLock; files are read without a lock", "value", val)
+	}
+	return strategy
+}
+
+func readLockByName(val string) (ReadLockStrategy, bool) {
 	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "changed":
-		return ReadLockChanged
+		return ReadLockChanged, true
 	case "rename":
-		return ReadLockRename
+		return ReadLockRename, true
 	case "markerfile":
-		return ReadLockMarkerFile
+		return ReadLockMarkerFile, true
+	case "none":
+		return ReadLockNone, true
 	default:
-		return ReadLockNone
+		return ReadLockNone, false
 	}
 }
 
-// ParseFileExist reads the producer fileExist option from a parsed URI.
-// Returns FileExistOverride if absent or not recognized.
+// ParseFileExist reads the producer fileExist option from a parsed URI,
+// ignoring its case. It returns FileExistOverride if the option is absent. An
+// unknown value gives FileExistFail, which never destroys a file;
+// ValidateFileOptions reports it.
 func ParseFileExist(u *url.URL) FileExistBehavior {
-	switch FileExistBehavior(GetConfigValue(u, "fileExist")) {
-	case FileExistAppend:
-		return FileExistAppend
-	case FileExistFail:
-		return FileExistFail
-	case FileExistIgnore:
-		return FileExistIgnore
-	default:
+	val := strings.TrimSpace(GetConfigValue(u, "fileExist"))
+	if val == "" {
 		return FileExistOverride
 	}
+	behavior, ok := fileExistByName(val)
+	if !ok {
+		LogWarn("file options: unknown fileExist; existing files are not overwritten", "value", val)
+		return FileExistFail
+	}
+	return behavior
+}
+
+func fileExistByName(val string) (FileExistBehavior, bool) {
+	for _, behavior := range []FileExistBehavior{FileExistOverride, FileExistAppend, FileExistFail, FileExistIgnore} {
+		if strings.EqualFold(val, string(behavior)) {
+			return behavior, true
+		}
+	}
+	return "", false
 }
 
 // ParseConnectTimeout reads the connectTimeout from a parsed URI (default: 10s).

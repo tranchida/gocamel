@@ -897,3 +897,46 @@ func TestSQLComponent_CreateEndpoint_EagerValidation(t *testing.T) {
 	_, err = comp.CreateEndpoint("sql://testdb?query=" + url.QueryEscape("SELECT 1; DROP TABLE users"))
 	assert.Error(t, err, "stacked SQL query must fail eagerly in CreateEndpoint")
 }
+
+func TestReturnsRows_CommonTableExpressions(t *testing.T) {
+	for query, want := range map[string]bool{
+		"WITH a AS (SELECT 1) SELECT * FROM a":                                          true,
+		"with recursive a(n) as (select 1) select n from a":                             true,
+		"WITH a AS (SELECT 1), b AS (SELECT 2) VALUES (1)":                              true,
+		"(WITH a AS (SELECT 1) SELECT * FROM a)":                                        true,
+		"WITH a AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT * FROM a)":              false,
+		"WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a":                            false,
+		"WITH a AS NOT MATERIALIZED (SELECT 1) UPDATE t SET x = 1":                      false,
+		"WITH a AS (SELECT 1), b(x, y) AS (SELECT 1, 2) DELETE FROM t":                  false,
+		"WITH replace AS (SELECT 1), values AS (SELECT 2) DELETE FROM t":                false,
+		"WITH \"select\" AS (SELECT 1) DELETE FROM t":                                   false,
+		"WITH a AS (SELECT 1) DELETE FROM t RETURNING id":                               true,
+		"WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d":                         true,
+		"WITH d AS (DELETE FROM t RETURNING *) INSERT INTO log SELECT * FROM d":         false,
+		"WITH RECURSIVE a AS (SELECT 1) SEARCH DEPTH FIRST BY id SET o SELECT * FROM a": true,
+	} {
+		assert.Equal(t, want, returnsRows(query), query)
+	}
+}
+
+func TestSQLProducer_WithDeleteReportsAffectedRows(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec("CREATE TABLE t (id INT); INSERT INTO t VALUES (1), (2), (3)")
+	require.NoError(t, err)
+
+	component := NewSQLComponent()
+	component.SetDefaultDataSource(db)
+	ep, err := component.CreateEndpoint("sql:x?query=" + url.QueryEscape("WITH d AS (SELECT 1 AS id UNION SELECT 2) DELETE FROM t WHERE id IN (SELECT id FROM d)"))
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+	ex := exchangeWithBody(nil)
+	require.NoError(t, producer.Send(ex))
+
+	count, _ := ex.GetOut().GetHeader(SqlRowCount)
+	assert.Equal(t, int64(2), count)
+	assert.Equal(t, int64(2), ex.GetOut().GetBody())
+}

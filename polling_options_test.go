@@ -3,6 +3,8 @@ package gocamel
 import (
 	"context"
 	"errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -298,5 +300,42 @@ func TestMatchFileName_InvalidExcludeFailsClosed(t *testing.T) {
 	var nilFilter *FileFilter
 	if nilFilter.Match("anything.txt") {
 		t.Fatal("nil FileFilter.Match must fail closed")
+	}
+}
+
+func TestParseFileExist_IgnoresCaseAndNeverOverwritesOnTypo(t *testing.T) {
+	for value, want := range map[string]FileExistBehavior{
+		"":          FileExistOverride,
+		"Override":  FileExistOverride,
+		"override":  FileExistOverride,
+		"fail":      FileExistFail,
+		"FAIL":      FileExistFail,
+		"append":    FileExistAppend,
+		"ignore":    FileExistIgnore,
+		"overwrite": FileExistFail,
+	} {
+		u, err := url.Parse("file:///tmp?fileExist=" + value)
+		require.NoError(t, err)
+		assert.Equal(t, want, ParseFileExist(u), value)
+	}
+}
+
+func TestValidateFileOptions(t *testing.T) {
+	for query, valid := range map[string]bool{
+		"":                                   true,
+		"fileExist=fail&readLock=MarkerFile": true,
+		"readLock=none":                      true,
+		"readLock=changed":                   true,
+		"fileExist=Overwrite":                false,
+		"readLock=change":                    false,
+	} {
+		u, err := url.Parse("file:///tmp?" + query)
+		require.NoError(t, err)
+		err = ValidateFileOptions(u)
+		if valid {
+			assert.NoError(t, err, query)
+		} else {
+			assert.Error(t, err, query)
+		}
 	}
 }

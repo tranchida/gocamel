@@ -8,13 +8,16 @@ import (
 
 // WireTap is a Processor that implements the Wire Tap EIP.
 // It sends a deep copy of the exchange asynchronously to a specified
-// endpoint without blocking the main route.
+// endpoint: the main route does not wait for the tap to be processed.
 //
 // Each tap exchange runs under a cancellable child of the route lifecycle
 // context (so in-flight taps outlive short-lived request contexts, yet are
 // cancelled cleanly when the route stops). Concurrent taps are bounded by
-// DefaultMaxConcurrency (or SetMaxConcurrency). Errors during the tap are
-// logged but not propagated to the main route.
+// DefaultMaxConcurrency (or SetMaxConcurrency). When that many taps are in
+// flight, the main route waits for one of them to finish: a tap endpoint that
+// is slower than the route therefore slows it down instead of piling up copies
+// in memory. Errors during the tap are logged but not propagated to the main
+// route.
 //
 // The producer for the tap endpoint is fetched from the CamelContext
 // producer cache (created once, reused for every tap, stopped with the
@@ -86,8 +89,8 @@ func (w *WireTap) ensureSemLocked() chan struct{} {
 
 // Process implements the Processor interface.
 // It creates a deep copy of the exchange, spawns a bounded goroutine to send
-// the copy to the tap endpoint, and returns immediately so the main
-// route continues without waiting.
+// the copy to the tap endpoint, and returns without waiting for the delivery.
+// It only blocks while the maximum number of taps is already in flight.
 func (w *WireTap) Process(exchange *Exchange) error {
 	if w == nil || exchange == nil {
 		return nil

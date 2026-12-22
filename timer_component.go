@@ -48,7 +48,7 @@ func (c *TimerComponent) CreateEndpoint(uri string) (Endpoint, error) {
 	query := parsedURL.Query()
 
 	if val := query.Get("period"); val != "" {
-		v, err := strconv.ParseInt(val, 10, 64)
+		v, err := parseTimerMillis(val)
 		if err != nil {
 			LogWarn("timer: invalid period; using default", "value", val, "default", endpoint.period)
 		} else if v <= 0 {
@@ -59,7 +59,7 @@ func (c *TimerComponent) CreateEndpoint(uri string) (Endpoint, error) {
 	}
 
 	if val := query.Get("delay"); val != "" {
-		if v, err := strconv.ParseInt(val, 10, 64); err == nil {
+		if v, err := parseTimerMillis(val); err == nil {
 			endpoint.delay = v
 		} else {
 			LogWarn("timer: invalid delay; using default", "value", val, "default", endpoint.delay)
@@ -83,6 +83,22 @@ func (c *TimerComponent) CreateEndpoint(uri string) (Endpoint, error) {
 	}
 
 	return endpoint, nil
+}
+
+// parseTimerMillis reads a time option given in milliseconds ("5000") or as a Go
+// duration ("5s"). A duration below one millisecond is rounded up.
+func parseTimerMillis(val string) (int64, error) {
+	if v, err := strconv.ParseInt(val, 10, 64); err == nil {
+		return v, nil
+	}
+	d, err := time.ParseDuration(val)
+	if err != nil {
+		return 0, err
+	}
+	if d > 0 && d < time.Millisecond {
+		return 1, nil
+	}
+	return d.Milliseconds(), nil
 }
 
 // TimerEndpoint represents a timer endpoint.
