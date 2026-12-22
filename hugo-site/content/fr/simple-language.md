@@ -128,17 +128,19 @@ pour extraire des parties du nom de fichier, du chemin, de la taille, etc.
 | `>=`      | Supérieur ou égal   | `${header.count} >= 10`  |
 | `<`       | Inférieur à         | `${header.count} < 100`  |
 | `<=`      | Inférieur ou égal   | `${header.count} <= 100` |
-| `&&`      | ET logique          | `a > 5 && b == 'x'`      |
-| `||`      | OU logique          | `a > 5 || b == 'y'`      |
-| `!`       | NON logique         | `${!header.disabled}`    |
+| `&&`, `and` | ET logique        | `a > 5 && b == 'x'`      |
+| `||`, `or`  | OU logique        | `a > 5 || b == 'y'`      |
+| `!`, `not`  | NON logique       | `${!header.disabled}`    |
 
 Dans les prédicats (Filter, `When` de Choice, Validate), les opérateurs peuvent être placés dans un placeholder
 (`${header.count > 10}`) ou, comme dans Apache Camel, entre les placeholders (`${header.count} > 10`,
-`${header.a} == ${header.b}`). Les deux formes comparent des valeurs typées. Un placeholder dans un littéral entre
+`${header.a} == ${header.b}`, `not ${header.a}`, `${header.a} and ${header.b}`). Les deux formes comparent des valeurs typées. Un placeholder dans un littéral entre
 guillemets (`${header.a} == '${header.b}'`) est rejeté à la construction de la route : comparez directement les
 placeholders.
 
 Simple Language utilise un analyseur récursif descendant avec un scanner `${...}` sensible aux guillemets. Les comparaisons appliquent une sémantique numérique/typée exacte (sans conversion flottante implicite sur `==`/`!=` entre chaînes et nombres), et `file:size` / `file:length` conservent la précision `int64`.
+
+Une valeur `[]byte` est affichée et comparée comme du texte, et un nombre issu de JSON sans notation scientifique : `12345678` et non `1.2345678e+07`. Les entiers JSON au-delà de 2^53 sont décodés en `json.Number`, afin que les identifiants longs gardent leur valeur exacte.
 
 ## Navigation Null-safe
 
