@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>GoCamel</title>
+  <!-- A route between two endpoints, in the shape of two humps. -->
+  <rect width="64" height="64" rx="14" fill="#3f51b5"/>
+  <path d="M12 46C20 46 17 18 25 18C32 18 29 33 34 33C38 33 36 24 42 24C50 24 46 46 52 46" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="46" r="6" fill="#fff"/>
+  <circle cx="52" cy="46" r="6" fill="#fff"/>
+</svg>
