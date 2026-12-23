@@ -4,7 +4,7 @@
 
 **Framework d'Intégration d'Entreprise pour Go**
 
-[![Release](https://img.shields.io/badge/version-v1.1.0-blue)](https://github.com/tranchida/gocamel/releases/tag/v1.1.0)
+[![Release](https://img.shields.io/badge/version-v1.2.0-blue)](https://github.com/tranchida/gocamel/releases/tag/v1.2.0)
 [![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go)](https://golang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
@@ -40,7 +40,7 @@ Go. Elle fournit un puissant DSL pour créer des routes d'intégration connectan
 
 ## 📦 Installation
 
-La version **v1.1.0** ajoute au cœur XPath 1.0 et la validation XML Schema (XSD) sans dépendance externe, un DSL YAML déclaratif pour les routes (module `dsl/yaml`), le composant Cisco Webex (`components/webex`), et corrige les prédicats Simple avec opérateurs entre placeholders. Voir le [CHANGELOG](CHANGELOG.md) et les [notes de version v1.1.0](hugo-site/content/fr/releases/v1.1.0.md). Les versions jusqu'à v0.16.0 restent disponibles sous l'ancien chemin `gitlab.com/tranchida/gocamel`.
+La version **v1.2.0** fait suite à une revue de code complète : elle corrige des messages perdus sans erreur, des contenus altérés en route et quelques entrées capables d'arrêter un processus ou de saturer un CPU. Certains correctifs changent un comportement visible : lisez d'abord les notes de migration ci-dessous. Voir le [CHANGELOG](CHANGELOG.md) et les [notes de version v1.2.0](hugo-site/content/fr/releases/v1.2.0.md). Les versions jusqu'à v0.16.0 restent disponibles sous l'ancien chemin `gitlab.com/tranchida/gocamel`.
 
 Go **1.27.0 ou ultérieur** est requis pour le cœur, les composants et les exemples. Le workspace et `.go-version` utilisent Go 1.27.0 par défaut.
 
@@ -50,7 +50,7 @@ template, sql, sql-stored, net, mock, validator, ainsi que XPath et XSD) n'a **a
 CGO (les tests utilisent le driver pure-Go `modernc.org/sqlite`) :
 
 ```bash
-go get github.com/tranchida/gocamel@v1.1.0
+go get github.com/tranchida/gocamel@v1.2.0
 ```
 
 Les composants qui s'appuient sur des bibliothèques tierces vivent dans leurs
@@ -58,27 +58,27 @@ propres modules Go — vous ne récupérez que les dépendances de ce que vous
 utilisez réellement :
 
 ```bash
-go get github.com/tranchida/gocamel/components/kafka@v1.1.0     # segmentio/kafka-go
-go get github.com/tranchida/gocamel/components/grpc@v1.1.0      # google.golang.org/grpc
-go get github.com/tranchida/gocamel/components/redis@v1.1.0    # go-redis
-go get github.com/tranchida/gocamel/components/nats@v1.1.0     # nats.go
-go get github.com/tranchida/gocamel/components/mongodb@v1.1.0  # mongo-driver
-go get github.com/tranchida/gocamel/components/mail@v1.1.0     # SMTP/IMAP/POP3
-go get github.com/tranchida/gocamel/components/ftp@v1.1.0
-go get github.com/tranchida/gocamel/components/sftp@v1.1.0
-go get github.com/tranchida/gocamel/components/smb@v1.1.0
-go get github.com/tranchida/gocamel/components/telegram@v1.1.0
-go get github.com/tranchida/gocamel/components/webex@v1.1.0     # Cisco Webex (WebSocket Mercury + REST)
-go get github.com/tranchida/gocamel/components/openai@v1.1.0
-go get github.com/tranchida/gocamel/components/anthropic@v1.1.0
-go get github.com/tranchida/gocamel/components/ollama@v1.1.0
-go get github.com/tranchida/gocamel/components/jev@v1.1.0       # Jev (OpenRouter Decisions API)
-go get github.com/tranchida/gocamel/components/cron@v1.1.0     # robfig/cron
-go get github.com/tranchida/gocamel/components/file@v1.1.0     # watcher fsnotify
-go get github.com/tranchida/gocamel/components/stomp@v1.1.0    # go-stomp (ActiveMQ/JMS)
-go get github.com/tranchida/gocamel/dsl/yaml@v1.1.0          # DSL YAML des routes (go.yaml.in/yaml/v3)
-go get github.com/tranchida/gocamel/observability/prometheus@v1.1.0
-go get github.com/tranchida/gocamel/observability/otel@v1.1.0
+go get github.com/tranchida/gocamel/components/kafka@v1.2.0     # segmentio/kafka-go
+go get github.com/tranchida/gocamel/components/grpc@v1.2.0      # google.golang.org/grpc
+go get github.com/tranchida/gocamel/components/redis@v1.2.0    # go-redis
+go get github.com/tranchida/gocamel/components/nats@v1.2.0     # nats.go
+go get github.com/tranchida/gocamel/components/mongodb@v1.2.0  # mongo-driver
+go get github.com/tranchida/gocamel/components/mail@v1.2.0     # SMTP/IMAP/POP3
+go get github.com/tranchida/gocamel/components/ftp@v1.2.0
+go get github.com/tranchida/gocamel/components/sftp@v1.2.0
+go get github.com/tranchida/gocamel/components/smb@v1.2.0
+go get github.com/tranchida/gocamel/components/telegram@v1.2.0
+go get github.com/tranchida/gocamel/components/webex@v1.2.0     # Cisco Webex (WebSocket Mercury + REST)
+go get github.com/tranchida/gocamel/components/openai@v1.2.0
+go get github.com/tranchida/gocamel/components/anthropic@v1.2.0
+go get github.com/tranchida/gocamel/components/ollama@v1.2.0
+go get github.com/tranchida/gocamel/components/jev@v1.2.0       # Jev (OpenRouter Decisions API)
+go get github.com/tranchida/gocamel/components/cron@v1.2.0     # robfig/cron
+go get github.com/tranchida/gocamel/components/file@v1.2.0     # watcher fsnotify
+go get github.com/tranchida/gocamel/components/stomp@v1.2.0    # go-stomp (ActiveMQ/JMS)
+go get github.com/tranchida/gocamel/dsl/yaml@v1.2.0          # DSL YAML des routes (go.yaml.in/yaml/v3)
+go get github.com/tranchida/gocamel/observability/prometheus@v1.2.0
+go get github.com/tranchida/gocamel/observability/otel@v1.2.0
 ```
 
 ```go
@@ -366,7 +366,7 @@ corps `[]byte` produit désormais une seule part au lieu d'un exchange par
 octet, et le consommateur HTTP ne renvoie plus les en-têtes entrants inchangés
 dans sa réponse.
 
-**Changements de la prochaine version.** Les messages perdus ou altérés sans erreur échouent désormais ou arrivent intacts. Ces points peuvent demander une action :
+**Changements de la version v1.2.0.** Les messages perdus ou altérés sans erreur échouent désormais ou arrivent intacts. Ces points peuvent demander une action :
 
 - **Corps :** une map, un slice ou une struct envoyée à un composant fichier, messagerie, mail, gRPC, réseau ou IA est une erreur, au lieu d'être envoyée sous sa représentation Go. Sérialisez-la d'abord (`MarshalJson()`).
 - **`kafka` :** le producteur attend tous les réplicas synchronisés (`acks=one` ou `acks=none` pour l'assouplir), et un consommateur a besoin de `groupId` ou de `partition`.

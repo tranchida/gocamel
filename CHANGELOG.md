@@ -4,7 +4,9 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-Correctness release following a full code review: messages lost without an error, payloads altered on the way, and a few inputs able to stop a process or keep a CPU busy. Component and DSL modules use the new `FormatValue`, `PayloadBytes`, `ValidateFileOptions` and `SimpleTemplate.EvaluateValue` functions, so they require this version of the core.
+## [v1.2.0] - 2026-12-23
+
+Correctness release following a full code review: messages lost without an error, payloads altered on the way, and a few inputs able to stop a process or keep a CPU busy. Several points listed under Changed are visible in existing routes. Every component, DSL and observability module at v1.2.0 requires core v1.2.0 (the modules use the new `FormatValue`, `PayloadBytes`, `ValidateFileOptions` and `SimpleTemplate.EvaluateValue`).
 
 ### Changed
 
@@ -13,7 +15,7 @@ Correctness release following a full code review: messages lost without an error
 - **`kafka` consumer**: creating a consumer without `groupId` nor `partition` is an error. It silently read partition 0 only.
 - **`CamelFileName` with `recursive=true` (`file`, `ftp`, `sftp`, `smb`)**: the header is the path relative to the endpoint directory (`sub/a.txt`), as in Apache Camel, instead of the base name: files with the same name in two directories overwrote each other at the destination. Use `${file:onlyname}` for the former value.
 - **`move` and `moveFailed` with `recursive=true` (`ftp`, `sftp`, `smb`)**: the subdirectory of the file is kept under the target directory (`/done/sub/a.txt` instead of `/done/a.txt`), for the same reason.
-- **`fileExist` and `readLock`**: an unknown value is an error, and the case is ignored. A typo such as `fileExist=append` used to overwrite the file.
+- **`fileExist` and `readLock`**: an unknown value is an error, and the case is ignored. A typo, or `fileExist=append` in lower case, used to overwrite the file.
 - **Idempotent consumer**: an exchange whose key is empty or has a missing placeholder fails. All of them shared one key, so every message but the first was dropped as a duplicate.
 - **Large JSON integers**: integers beyond 2^53 are decoded as `json.Number` instead of a rounded `float64`.
 - **HTTP**: the values of a repeated request header are joined with `, ` (`; ` for `Cookie`) instead of being cut to the first one, and the default client honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` and uses HTTP/2 when the server supports it.
