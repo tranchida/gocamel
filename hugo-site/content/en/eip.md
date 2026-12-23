@@ -1261,9 +1261,9 @@ builder.From("direct:saga-route").
 
 Recovery sends each compensation to its URI through the context's producer cache, with an exchange rebuilt from the last checkpoint's message and the `CamelSagaId` header. `SagaProcessor.Recover(ctx, camelCtx)` runs it on demand. Sagas still running in the current process are never recovered.
 
-{{% notice warning %}}
+{{% callout warning %}}
 **Only compensations declared by endpoint URI survive a process restart.** A compensation passed to `ActionFunc` is a Go function: it cannot be serialised, so after a restart there is nothing to rebuild it from. Such steps are still persisted (as `InProcessCompensation`), and when recovery meets one it reports `ErrSagaCompensationNotRecoverable` in an ERROR log line naming the saga and step — it **never skips it silently** — and keeps it in the repository, status `COMPENSATING`, for manual handling. The remaining URI compensations of that saga still run. Declare steps that must be recoverable with `Action(actionURI, compensationURI)`.
-{{% /notice %}}
+{{% /callout %}}
 
 **Delivery guarantees.** The checkpoint is written after the action returns and before the next action starts. A crash between an action and its checkpoint loses that step (its compensation does not run on recovery); a crash after a compensation and before the state update runs that compensation again. Compensation on recovery is therefore **at-least-once** for checkpointed steps: compensations must be idempotent. If a checkpoint cannot be saved, the saga fails and compensates its completed steps, including the one just completed.
 

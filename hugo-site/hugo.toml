@@ -21,8 +21,8 @@ defaultContentLanguageInSubdir = true
     name = 'Dark'
 
   # Mermaid diagram support
-  mermaidInitialize = '{ "securityLevel": "loose" }'
-  mermaidZoom = true
+  mermaid.initialize = '{ "securityLevel": "loose" }'
+  mermaid.zoom = true
 
   # Navigation
   showVisitedLinks = true
@@ -39,8 +39,6 @@ defaultContentLanguageInSubdir = true
 
 [languages]
   [languages.en]
-    languageName = 'English'
-    languageCode = 'en-US'
     label = 'English'
     locale = 'en-US'
     title = 'GoCamel'
@@ -58,8 +56,6 @@ defaultContentLanguageInSubdir = true
         identifier = 'relearn-dark'
         name = 'Dark'
   [languages.fr]
-    languageName = 'Français'
-    languageCode = 'fr-FR'
     label = 'Français'
     locale = 'fr-FR'
     title = 'GoCamel'

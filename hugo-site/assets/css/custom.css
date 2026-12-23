@@ -7,7 +7,7 @@
 }
 
 /* Rounded admonition boxes */
-.box.cstyle.notices {
+.box.cstyle.callout {
   border-radius: 0.5rem;
 }
 
