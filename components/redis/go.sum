@@ -22,8 +22,8 @@ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/tranchida/gocamel v1.1.0 h1:9jEeJWV1kJHb6VmbOjlXO2zRQcfd2BGg1BHA55vfpvM=
-github.com/tranchida/gocamel v1.1.0/go.mod h1:Bm4ZaAhA7IDh6NiOyjXNvxDlAVoO09qa7XAkd/JOL4M=
+github.com/tranchida/gocamel v1.2.0 h1:YgeKYSGX2gdi8B7bN1MBxxNsuOXPop01puOa2GRsfcc=
+github.com/tranchida/gocamel v1.2.0/go.mod h1:Bm4ZaAhA7IDh6NiOyjXNvxDlAVoO09qa7XAkd/JOL4M=
 github.com/yuin/gopher-lua v1.1.1 h1:kYKnWBjvbNP4XLT3+bPEwAXJx262OhaHDWDVOPjL46M=
 github.com/yuin/gopher-lua v1.1.1/go.mod h1:GBR0iDaNXjAgGg9zfCvksxSRnQx76gclCIb7kdAd1Pw=
 github.com/zeebo/xxh3 v1.1.0 h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs=

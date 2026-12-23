@@ -37,8 +37,8 @@ github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0t
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/tranchida/gocamel v1.1.0 h1:9jEeJWV1kJHb6VmbOjlXO2zRQcfd2BGg1BHA55vfpvM=
-github.com/tranchida/gocamel v1.1.0/go.mod h1:Bm4ZaAhA7IDh6NiOyjXNvxDlAVoO09qa7XAkd/JOL4M=
+github.com/tranchida/gocamel v1.2.0 h1:YgeKYSGX2gdi8B7bN1MBxxNsuOXPop01puOa2GRsfcc=
+github.com/tranchida/gocamel v1.2.0/go.mod h1:Bm4ZaAhA7IDh6NiOyjXNvxDlAVoO09qa7XAkd/JOL4M=
 go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
 go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
 go.yaml.in/yaml/v2 v2.4.2 h1:DzmwEr2rDGHl7lsFgAHxmNz/1NlQ7xLIrlN2h5d1eGI=

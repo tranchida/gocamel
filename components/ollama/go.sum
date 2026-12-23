@@ -33,8 +33,8 @@ github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0t
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/tranchida/gocamel v1.1.0 h1:9jEeJWV1kJHb6VmbOjlXO2zRQcfd2BGg1BHA55vfpvM=
-github.com/tranchida/gocamel v1.1.0/go.mod h1:Bm4ZaAhA7IDh6NiOyjXNvxDlAVoO09qa7XAkd/JOL4M=
+github.com/tranchida/gocamel v1.2.0 h1:YgeKYSGX2gdi8B7bN1MBxxNsuOXPop01puOa2GRsfcc=
+github.com/tranchida/gocamel v1.2.0/go.mod h1:Bm4ZaAhA7IDh6NiOyjXNvxDlAVoO09qa7XAkd/JOL4M=
 github.com/wk8/go-ordered-map/v2 v2.1.8 h1:5h/BUHu93oj4gIdvHHHGsScSTMijfx5PeYkE/fJgbpc=
 github.com/wk8/go-ordered-map/v2 v2.1.8/go.mod h1:5nJHM5DyteebpVlHnWMV0rPz6Zp7+xBAnxjb1X5vnTw=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
