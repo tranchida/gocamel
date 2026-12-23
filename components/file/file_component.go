@@ -32,8 +32,17 @@ func (c *FileComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 		return nil, err
 	}
 
-	// URI format: file:///path/to/file?options
+	if err := gocamel.ValidateFileOptions(u); err != nil {
+		return nil, err
+	}
+
+	// URI format: file:///path/to/file?options, or file:relative/path?options
 	path := u.Path
+	if u.Opaque != "" {
+		if path, err = url.PathUnescape(u.Opaque); err != nil {
+			return nil, fmt.Errorf("invalid file path in URI: %w", err)
+		}
+	}
 	if u.Host != "" && u.Host != "." {
 		path = u.Host + path
 	}
@@ -160,7 +169,7 @@ func (p *FileProducer) Send(exchange *gocamel.Exchange) error {
 		if !ok || fileName == nil {
 			return fmt.Errorf("file producer: %s header is required when endpoint path %q is a directory", gocamel.CamelFileName, p.path)
 		}
-		name := fmt.Sprintf("%v", fileName)
+		name := gocamel.FormatValue(fileName)
 		if err := confinedFileName(name); err != nil {
 			return err
 		}
@@ -185,14 +194,14 @@ func (p *FileProducer) Send(exchange *gocamel.Exchange) error {
 		return fmt.Errorf("error creating directory: %w", err)
 	}
 
-	var content []byte
-	switch body := exchange.GetIn().GetBody().(type) {
-	case []byte:
-		content = body
-	case string:
-		content = []byte(body)
-	default:
-		return fmt.Errorf("unsupported body type: %T", exchange.GetIn().GetBody())
+	body := exchange.GetIn().GetBody()
+	if body == nil {
+		// Not an empty file: it would silently replace an existing one.
+		return fmt.Errorf("unsupported body type: %T", body)
+	}
+	content, err := gocamel.PayloadBytes(body)
+	if err != nil {
+		return err
 	}
 
 	if p.fileExist == gocamel.FileExistAppend {
@@ -536,27 +545,6 @@ func (c *FileConsumer) watchDirectory(ctx context.Context) error {
 		return fmt.Errorf("error adding path to watcher: %w", err)
 	}
 
-	// If recursive, also add all existing subdirectories
-	if opts.Recursive {
-		filepath.Walk(c.path, func(path string, info os.FileInfo, err error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			select {
-			case <-stopChan:
-				return filepath.SkipAll
-			default:
-			}
-			if err != nil || info == nil || path == c.path {
-				return nil
-			}
-			if info.IsDir() {
-				watcher.Add(path) // error intentionally ignored
-			}
-			return nil
-		})
-	}
-
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -566,30 +554,7 @@ func (c *FileConsumer) watchDirectory(ctx context.Context) error {
 		// here rather than in Start: routing a whole backlog from Start would
 		// block the route (and the CamelContext) from starting until done.
 		// Events raised meanwhile are queued by the watcher, registered above.
-		_ = filepath.Walk(c.path, func(path string, info os.FileInfo, err error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			select {
-			case <-stopChan:
-				return filepath.SkipAll
-			default:
-			}
-			if err != nil || info == nil {
-				return nil
-			}
-			if info.IsDir() {
-				if !opts.Recursive && path != c.path {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !opts.Recursive && filepath.Dir(path) != c.path {
-				return nil
-			}
-			c.ingest(ctx, path, opts, false)
-			return nil
-		})
+		c.scan(ctx, watcher, c.path, opts)
 		for {
 			select {
 			case event, ok := <-watcher.Events:
@@ -599,7 +564,15 @@ func (c *FileConsumer) watchDirectory(ctx context.Context) error {
 				if event.Op&(fsnotify.Create|fsnotify.Write) == 0 {
 					continue
 				}
-				c.ingest(ctx, event.Name, opts, true)
+				if info, err := os.Lstat(event.Name); err == nil && info.IsDir() {
+					// Files may have been created in the new directory before
+					// it was watched, and raise no event.
+					if opts.Recursive && event.Op&fsnotify.Create != 0 {
+						c.scan(ctx, watcher, event.Name, opts)
+					}
+					continue
+				}
+				c.ingest(ctx, event.Name, opts, nil)
 			case err, ok := <-watcher.Errors:
 				if !ok {
 					return
@@ -616,7 +589,74 @@ func (c *FileConsumer) watchDirectory(ctx context.Context) error {
 	return nil
 }
 
-func (c *FileConsumer) ingest(ctx context.Context, path string, opts gocamel.PollingOptions, waitForLock bool) {
+// scan ingests the files already present in the directory root. With the
+// recursive option it also watches root and its subdirectories: each is watched
+// before it is listed, so that no file falls between the two.
+func (c *FileConsumer) scan(ctx context.Context, watcher *fsnotify.Watcher, root string, opts gocamel.PollingOptions) {
+	type sample struct {
+		path  string
+		stamp fileStamp
+	}
+	var files []sample
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || info == nil {
+			return nil
+		}
+		if !info.IsDir() {
+			files = append(files, sample{path, fileStamp{size: info.Size(), mod: info.ModTime()}})
+			return nil
+		}
+		if path == c.path {
+			return nil // already watched
+		}
+		if !opts.Recursive {
+			return filepath.SkipDir
+		}
+		if err := watcher.Add(path); err != nil {
+			gocamel.LogWarn("file consumer: cannot watch subdirectory", "directory", path, "error", err)
+		}
+		return nil
+	})
+	if len(files) == 0 {
+		return
+	}
+
+	// The "changed" read lock compares two samples taken readLockCheckInterval
+	// apart. The listing is the first one for all the files, so a backlog waits
+	// for a single interval and not for one per file.
+	if opts.ReadLock == gocamel.ReadLockChanged {
+		timer := time.NewTimer(opts.ReadLockCheckInterval)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+	for _, file := range files {
+		if ctx.Err() != nil {
+			return
+		}
+		c.ingest(ctx, file.path, opts, &file.stamp)
+	}
+}
+
+// relativeName returns the path of a consumed file relative to the endpoint
+// directory, with forward slashes: the value of CamelFileName.
+func (c *FileConsumer) relativeName(path string) string {
+	rel, err := filepath.Rel(c.path, path)
+	if err != nil {
+		return filepath.Base(path)
+	}
+	return filepath.ToSlash(rel)
+}
+
+// ingest routes the file at path. previous is an earlier sample of the file,
+// at least readLockCheckInterval old, or nil if there is none.
+func (c *FileConsumer) ingest(ctx context.Context, path string, opts gocamel.PollingOptions, previous *fileStamp) {
 	if c.checkAndClearIgnored(path) {
 		return
 	}
@@ -626,17 +666,6 @@ func (c *FileConsumer) ingest(ctx context.Context, path string, opts gocamel.Pol
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		gocamel.LogWarn("file consumer: skipping symlink", "file", path)
-		return
-	}
-	if info.IsDir() {
-		if opts.Recursive {
-			c.mu.Lock()
-			w := c.watcher
-			c.mu.Unlock()
-			if w != nil {
-				_ = w.Add(path)
-			}
-		}
 		return
 	}
 	if !info.Mode().IsRegular() {
@@ -674,7 +703,10 @@ func (c *FileConsumer) ingest(ctx context.Context, path string, opts gocamel.Pol
 
 	switch opts.ReadLock {
 	case gocamel.ReadLockChanged:
-		if waitForLock {
+		stable := previous != nil && previous.size == info.Size() && previous.mod.Equal(info.ModTime()) &&
+			info.Size() >= opts.ReadLockMinLength &&
+			(opts.ReadLockMinAge <= 0 || time.Since(info.ModTime()) >= opts.ReadLockMinAge)
+		if !stable {
 			statFn := func() (int64, time.Time, error) {
 				fi, err := os.Lstat(path)
 				if err != nil {
@@ -741,11 +773,11 @@ func (c *FileConsumer) ingest(ctx context.Context, path string, opts gocamel.Pol
 
 	exchange := gocamel.NewExchange(ctx)
 	exchange.SetBody(content)
-	exchange.SetHeader(gocamel.CamelFileName, filename)
+	exchange.SetHeader(gocamel.CamelFileName, c.relativeName(path))
 	exchange.SetHeader(gocamel.CamelFilePath, path)
 	exchange.SetHeader(gocamel.CamelFileLength, info.Size())
 	exchange.SetHeader(gocamel.CamelFileLastModified, info.ModTime())
-	exchange.SetHeader("FileName", filename)
+	exchange.SetHeader("FileName", c.relativeName(path))
 	exchange.SetHeader("FilePath", path)
 
 	exchange.AddSynchronization(&fileSynchronization{

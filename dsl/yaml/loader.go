@@ -92,6 +92,9 @@ func (l *loader) load(data []byte) ([]*gocamel.Route, error) {
 		if err != nil {
 			return routes, fmt.Errorf("yaml dsl: invalid YAML: %w", err)
 		}
+		if err := checkAliases(&doc); err != nil {
+			return routes, err
+		}
 		root := resolve(&doc)
 		if root == nil || (root.Kind == yaml.ScalarNode && root.Tag == "!!null") {
 			continue // empty document

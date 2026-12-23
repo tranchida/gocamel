@@ -299,6 +299,34 @@ func (a *Aggregator) startTimeout(key string, fallback context.Context, gen uint
 	}()
 }
 
+// takeExpiredGroup removes the group a timeout was started for from the
+// repository and returns it. The exchange is nil when there is nothing left to
+// complete. done is false when the repository failed: the group is still
+// stored, st.timeouts still counts the caller, and the call can be repeated.
+func (a *Aggregator) takeExpiredGroup(ctx context.Context, key string, gen uint64, st *keyState) (stored *Exchange, done bool, err error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	if st.gen == gen { // otherwise a newer group has started for this key; leave it alone
+		stored, err = a.AggregationRepository.Get(ctx, key)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to get the group: %w", err)
+		}
+		if stored != nil {
+			if err := a.AggregationRepository.Remove(ctx, key); err != nil {
+				return nil, false, fmt.Errorf("failed to remove the group: %w", err)
+			}
+			st.gen++
+		}
+		st.pending = false
+	}
+	st.timeouts--
+	if !st.pending && st.timeouts == 0 {
+		a.keyLocks.CompareAndDelete(key, st)
+	}
+	return stored, true, nil
+}
+
 // Stop cancels pending completion timeouts and waits for callbacks that have
 // already started. A later Route.Start configures the Aggregator again.
 func (a *Aggregator) Stop() error {
@@ -318,9 +346,20 @@ func (a *Aggregator) Stop() error {
 	return nil
 }
 
+// Delays before a timeout completion that failed because of its repository is
+// attempted again.
+const (
+	aggregatorTimeoutRetryMin = time.Second
+	aggregatorTimeoutRetryMax = 30 * time.Second
+)
+
 // runTimeout waits for CompletionTimeout then forces completion of the group if still pending.
 // gen is matched against st.gen to ensure we only expire the group we were started for;
 // if a newer group has started with the same key in the meantime, we bail out.
+//
+// A repository error (a database restart for instance) must not cost the group
+// its only completion trigger: the attempt is repeated, with a growing delay,
+// until it succeeds or the route stops.
 func (a *Aggregator) runTimeout(key string, ctx context.Context, gen uint64, st *keyState, processor Processor) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -328,59 +367,35 @@ func (a *Aggregator) runTimeout(key string, ctx context.Context, gen uint64, st 
 
 	timer := time.NewTimer(a.CompletionTimeout)
 	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-		st.mu.Lock()
-		st.timeouts--
-		if !st.pending && st.timeouts == 0 {
-			a.keyLocks.CompareAndDelete(key, st)
+	retryDelay := min(a.CompletionTimeout, aggregatorTimeoutRetryMin)
+	var stored *Exchange
+	for {
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			st.mu.Lock()
+			st.timeouts--
+			if !st.pending && st.timeouts == 0 {
+				a.keyLocks.CompareAndDelete(key, st)
+			}
+			st.mu.Unlock()
+			return
 		}
-		st.mu.Unlock()
-		return
-	}
 
-	st.mu.Lock()
-	st.timeouts--
-
-	if st.gen != gen {
-		if !st.pending && st.timeouts == 0 {
-			a.keyLocks.CompareAndDelete(key, st)
+		var done bool
+		var err error
+		stored, done, err = a.takeExpiredGroup(ctx, key, gen, st)
+		if done {
+			break
 		}
-		st.mu.Unlock()
-		return // a newer group has started for this key; leave it alone
-	}
-
-	stored, err := a.AggregationRepository.Get(ctx, key)
-	if err != nil {
-		if st.timeouts == 0 {
-			a.keyLocks.CompareAndDelete(key, st)
-		}
-		st.mu.Unlock()
-		LogWarn("Aggregator timeout: failed to get key", "key", key, "error", err)
-		return
+		LogWarn("Aggregator timeout: repository error, the completion will be retried",
+			"key", key, "retry_in", retryDelay, "error", err)
+		timer.Reset(retryDelay)
+		retryDelay = min(retryDelay*2, aggregatorTimeoutRetryMax)
 	}
 	if stored == nil {
-		st.pending = false
-		if st.timeouts == 0 {
-			a.keyLocks.CompareAndDelete(key, st)
-		}
-		st.mu.Unlock()
-		return // already completed
-	}
-
-	if err := a.AggregationRepository.Remove(ctx, key); err != nil {
-		if st.timeouts == 0 {
-			a.keyLocks.CompareAndDelete(key, st)
-		}
-		st.mu.Unlock()
-		LogWarn("Aggregator timeout: failed to remove key", "key", key, "error", err)
 		return
 	}
-	st.pending = false
-	st.gen++
-	a.keyLocks.CompareAndDelete(key, st)
-	st.mu.Unlock()
 
 	// The originating exchange may come from a short-lived request context
 	// (for example an HTTP consumer). Timeout completion belongs to the route

@@ -90,15 +90,15 @@ func resolvePlaceholder(kind, key string, exchange *Exchange) string {
 	switch kind {
 	case "header":
 		if val, ok := exchange.In.GetHeader(key); ok {
-			return fmt.Sprintf("%v", val)
+			return FormatValue(val)
 		}
 	case "property":
 		if val, ok := exchange.GetProperty(key); ok {
-			return fmt.Sprintf("%v", val)
+			return FormatValue(val)
 		}
 	case "body":
 		if body := exchange.In.GetBody(); body != nil {
-			return fmt.Sprintf("%v", body)
+			return FormatValue(body)
 		}
 	}
 	return ""

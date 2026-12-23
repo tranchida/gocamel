@@ -2,7 +2,7 @@ package mail
 
 import (
 	"bytes"
-	"io"
+	"fmt"
 	"mime"
 	netmail "net/mail"
 	"path/filepath"
@@ -13,7 +13,6 @@ import (
 	"github.com/emersion/go-message"
 	_ "github.com/emersion/go-message/charset"
 	"github.com/emersion/go-message/mail"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -153,23 +152,8 @@ func parseEntityCommon(entity *mail.Reader, result *parseMimeMessageResult, maxS
 	contentType, _ := parseMediaTypeOrDefault(rawCT, DefaultContentType)
 
 	switch {
-	case strings.HasPrefix(contentType, "multipart/alternative"):
-		parseMultipartAlternativeCommon(entity, result, maxSize)
-
-	case strings.HasPrefix(contentType, "multipart/"): // multipart/mixed, multipart/related, etc.
-		for {
-			part, err := entity.NextPart()
-			if err == io.EOF {
-				break
-			}
-			if err != nil && !message.IsUnknownCharset(err) {
-				break
-			}
-			if part == nil {
-				continue
-			}
-			handlePartCommon(part, result, maxSize)
-		}
+	case strings.HasPrefix(contentType, "multipart/"):
+		parseMultipartCommon(entity, result, maxSize)
 
 	case strings.HasPrefix(contentType, "text/"):
 		handleTextEntityCommon(entity, result, contentType, maxSize)
@@ -179,86 +163,84 @@ func parseEntityCommon(entity *mail.Reader, result *parseMimeMessageResult, maxS
 	}
 }
 
-// parseMultipartAlternativeCommon picks the best alternative part (HTML
-// preferred over plain text), keeping the first non-text alternative as a
-// fallback when neither plain nor HTML is present.
-func parseMultipartAlternativeCommon(entity *mail.Reader, result *parseMimeMessageResult, maxSize int64) {
-	var textPart []byte
-	var htmlPart []byte
-
+// parseMultipartCommon collects the parts of a multipart entity, including
+// those of nested multiparts, which the reader flattens.
+func parseMultipartCommon(entity *mail.Reader, result *parseMimeMessageResult, maxSize int64) {
+	var fallback []byte
 	for {
 		part, err := entity.NextPart()
-		if err == io.EOF {
-			break
-		}
 		if err != nil && !message.IsUnknownCharset(err) {
-			break
+			break // io.EOF, or a malformed message: keep what was read
 		}
 		if part == nil {
 			continue
 		}
-
-		contentType, _ := parseMediaTypeOrDefault(part.Header.Get("Content-Type"), DefaultContentType)
-		dispType, _ := parseMediaTypeOrDefault(part.Header.Get("Content-Disposition"), "")
-		partData, err := decodePartCommon(part, maxSize)
-		if err != nil {
-			continue
-		}
-
-		if dispType == "attachment" {
-			filename := extractPartFilename(part)
-			if len(partData) > 0 {
-				result.attachments[filename] = partData
-			}
-			continue
-		}
-
-		switch {
-		case contentType == "text/plain":
-			textPart = partData
-		case contentType == "text/html":
-			htmlPart = partData
-		default:
-			if textPart == nil {
-				textPart = partData
-			}
+		if other := handlePartCommon(part, result, maxSize); fallback == nil {
+			fallback = other
 		}
 	}
-
-	if textPart != nil {
-		result.bodyText = textPart
-	}
-	if htmlPart != nil {
-		result.bodyHTML = htmlPart
+	if result.bodyText == nil && result.bodyHTML == nil {
+		result.bodyText = fallback
 	}
 }
 
-// handlePartCommon processes a single multipart part — body text/HTML or
-// attachment depending on Content-Type and Content-Disposition.
-func handlePartCommon(part *mail.Part, result *parseMimeMessageResult, maxSize int64) {
+// handlePartCommon processes a single multipart part: a piece of the text or
+// HTML body, or an attachment. A message may hold several pieces, such as the
+// text before and after an attachment or the footer of a mailing list. The
+// content of another text part (text/calendar...) is an attachment that is
+// also returned, to be used as the body of a message without one.
+func handlePartCommon(part *mail.Part, result *parseMimeMessageResult, maxSize int64) (otherText []byte) {
 	contentType, _ := parseMediaTypeOrDefault(part.Header.Get("Content-Type"), DefaultContentType)
-	dispType, _ := parseMediaTypeOrDefault(part.Header.Get("Content-Disposition"), "")
+	dispType, dispParams := parseMediaTypeOrDefault(part.Header.Get("Content-Disposition"), "")
 
 	data, err := decodePartCommon(part, maxSize)
 	if err != nil {
-		return
+		gocamel.LogWarn("mail: skipping unreadable message part", "content_type", contentType, "error", err)
+		return nil
 	}
 
-	isAttachment := dispType == "attachment"
-
-	if strings.HasPrefix(contentType, "text/") && !isAttachment {
-		if contentType == "text/html" || strings.HasPrefix(contentType, "text/html") {
-			result.bodyHTML = data
-		} else {
-			result.bodyText = data
+	if dispType != "attachment" && dispParams["filename"] == "" {
+		switch contentType {
+		case "text/plain":
+			result.bodyText = appendBodyPart(result.bodyText, data)
+			return nil
+		case "text/html":
+			result.bodyHTML = appendBodyPart(result.bodyHTML, data)
+			return nil
 		}
-		return
+		if strings.HasPrefix(contentType, "text/") {
+			otherText = data
+		}
 	}
-
-	filename := extractPartFilename(part)
 	if len(data) > 0 {
-		result.attachments[filename] = data
+		result.addAttachment(extractPartFilename(part), data)
 	}
+	return otherText
+}
+
+// appendBodyPart adds a piece to a body, on a new line.
+func appendBodyPart(body, piece []byte) []byte {
+	if body == nil {
+		return piece
+	}
+	if len(body) > 0 && len(piece) > 0 && !bytes.HasSuffix(body, []byte("\n")) {
+		body = append(body, '\r', '\n')
+	}
+	return append(body, piece...)
+}
+
+// addAttachment stores an attachment, numbering it if another one has the same
+// name: "scan.pdf", "scan-2.pdf"...
+func (r *parseMimeMessageResult) addAttachment(filename string, data []byte) {
+	name := filename
+	ext := filepath.Ext(filename)
+	for n := 2; ; n++ {
+		if _, exists := r.attachments[name]; !exists {
+			break
+		}
+		name = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(filename, ext), n, ext)
+	}
+	r.attachments[name] = data
 }
 
 // handleTextEntityCommon processes a leaf text/* entity.
@@ -295,7 +277,7 @@ func handleAttachmentEntityCommon(entity *mail.Reader, result *parseMimeMessageR
 	}
 
 	if len(data) > 0 {
-		result.attachments[filename] = data
+		result.addAttachment(filename, data)
 	}
 }
 

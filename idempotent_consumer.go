@@ -176,6 +176,11 @@ func (p *IdempotentConsumer) Process(exchange *Exchange) error {
 	if err != nil {
 		return fmt.Errorf("idempotent consumer: failed to evaluate expression: %w", err)
 	}
+	// Every message without a key would share the same one, so all but the
+	// first would be dropped as duplicates.
+	if key == "" {
+		return fmt.Errorf("idempotent consumer: the message key is empty")
+	}
 
 	// Intra-exchange redelivery (e.g. OnException or DeadLetterChannel retrying
 	// a direct: sub-route) re-enters with the same exchange ID while the
@@ -212,7 +217,10 @@ func (p *IdempotentConsumer) Process(exchange *Exchange) error {
 	return nil
 }
 
-// NewSimpleIdempotentConsumer creates a new IdempotentConsumer using a Simple Language expression.
+// NewSimpleIdempotentConsumer creates a new IdempotentConsumer using a Simple
+// Language expression. An exchange for which a placeholder of the expression
+// has no value (e.g. a missing header) fails with an error: it cannot be
+// identified, and must not be mistaken for a duplicate.
 func NewSimpleIdempotentConsumer(expression string, repo IdempotentRepository) (*IdempotentConsumer, error) {
 	template, err := ParseSimpleTemplate(expression)
 	if err != nil {
@@ -220,6 +228,6 @@ func NewSimpleIdempotentConsumer(expression string, repo IdempotentRepository) (
 	}
 
 	return NewIdempotentConsumer(func(e *Exchange) (string, error) {
-		return template.EvaluateAsString(e)
+		return template.evaluateAsKey(e)
 	}, repo), nil
 }

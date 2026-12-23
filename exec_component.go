@@ -440,11 +440,12 @@ func (p *ExecProducer) Send(exchange *Exchange) error {
 	}
 
 	// Stdin from the message body
-	switch body := exchange.GetIn().GetBody().(type) {
-	case []byte:
-		cmd.Stdin = bytes.NewReader(body)
-	case string:
-		cmd.Stdin = strings.NewReader(body)
+	// Stdin is optional: a command often has no use for the body left by the
+	// previous step, so one that cannot be converted is only reported.
+	if stdin, err := PayloadBytes(exchange.GetIn().GetBody()); err != nil {
+		LogWarn("exec: the message body is not sent to the command", "executable", executable, "error", err)
+	} else if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
 	}
 
 	// Bounded buffers: the command keeps running past the limit, its extra
@@ -454,7 +455,7 @@ func (p *ExecProducer) Send(exchange *Exchange) error {
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
-	runErr := cmd.Run()
+	runErr := runExecCommand(ctx, cmd)
 
 	// Check execution and context failure BEFORE reading outFile or mutating
 	// exchange In/Out. Context cancellation/timeout must take precedence over
@@ -511,6 +512,50 @@ func (p *ExecProducer) Send(exchange *Exchange) error {
 	}
 
 	return nil
+}
+
+// execKillGrace is how long a killed command may take to release its output
+// before the producer stops waiting for it.
+const execKillGrace = 2 * time.Second
+
+// runExecCommand runs cmd until it exits or ctx is done. exec.Cmd.Run is not
+// enough: it kills the command only, then waits until its output is closed,
+// which a process started by the command (a shell script running "sleep 60")
+// keeps open well past the timeout.
+//
+// When an error is returned while ctx is done, the command may still own its
+// output buffers: they must not be read.
+func runExecCommand(ctx context.Context, cmd *exec.Cmd) error {
+	setExecProcessGroup(cmd)
+	cmd.Cancel = func() error { return killExecProcessGroup(cmd) }
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-done:
+		return err // finished at the very last moment
+	default:
+	}
+	// The command itself may have exited already, leaving its children.
+	_ = killExecProcessGroup(cmd)
+	grace := time.NewTimer(execKillGrace)
+	defer grace.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+	case <-grace.C:
+	}
+	return ctx.Err()
 }
 
 func readExecOutFile(outFile, workingDir string, maxOutputSize int64) (string, bool, error) {

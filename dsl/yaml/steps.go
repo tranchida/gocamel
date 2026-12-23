@@ -546,28 +546,28 @@ func stepSplit(l *loader, b *gocamel.RouteBuilder, n *yaml.Node) error {
 		if err != nil {
 			return err
 		}
-		value = t.Evaluate
+		value = t.EvaluateValue
 	case hasExpr:
 		text := e.text
 		value = func(*gocamel.Exchange) (any, error) { return text, nil }
 	default:
-		value = func(ex *gocamel.Exchange) (any, error) {
-			s, _ := ex.GetBodyAsString()
-			return s, nil
-		}
+		value = func(ex *gocamel.Exchange) (any, error) { return ex.GetIn().GetBody(), nil }
 	}
 	expr := value
 	if hasToken {
 		expr = func(ex *gocamel.Exchange) (any, error) {
 			v, err := value(ex)
-			if err != nil || v == nil {
+			if err != nil {
 				return nil, err
 			}
-			s := fmt.Sprint(v)
-			if s == "" {
+			data, err := gocamel.PayloadBytes(v)
+			if err != nil {
+				return nil, fmt.Errorf("split: tokenize: %w", err)
+			}
+			if len(data) == 0 {
 				return []string{}, nil
 			}
-			return strings.Split(s, token), nil
+			return strings.Split(string(data), token), nil
 		}
 	}
 

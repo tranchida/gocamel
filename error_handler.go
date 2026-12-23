@@ -129,7 +129,7 @@ func DeadLetterHandled(handled bool) DeadLetterChannelOption {
 
 // NewDeadLetterChannel creates a new DeadLetterChannel error handler.
 // The deadLetterURI is the endpoint where failed exchanges will be sent
-// (e.g., "log:dead", "file:errors", "jms:queue:DLQ").
+// (e.g., "log:dead", "direct:dead", "seda:dead").
 func NewDeadLetterChannel(context *CamelContext, deadLetterURI string, opts ...DeadLetterChannelOption) *DeadLetterChannel {
 	dlc := &DeadLetterChannel{
 		context:               context,

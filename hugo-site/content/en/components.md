@@ -34,14 +34,13 @@ builder.From("timer:tick?period=5000")
 
 | Option        | Type     | Default | Description                                       |
 |---------------|----------|---------|---------------------------------------------------|
-| `period`      | int (ms) | `1000`  | Period between triggers, in milliseconds          |
-| `delay`       | int (ms) | `1000`  | Initial delay before the first trigger, in ms     |
+| `period`      | int (ms) or Duration | `1000` | Period between triggers: `5000` or `5s` |
+| `delay`       | int (ms) or Duration | `1000` | Initial delay before the first trigger  |
 | `repeatCount` | int      | `0`     | Number of repetitions (0=infinite)                |
 | `fixedRate`   | bool     | `false` | Fixed-rate vs fixed-delay mode                    |
 
-`period` and `delay` are plain integer milliseconds, not Go durations:
-`period=5000` fires every 5 seconds. A value such as `period=5s` fails
-parsing and the option silently keeps its default.
+`period` and `delay` accept an integer number of milliseconds or a Go duration:
+`period=5000` and `period=5s` both fire every 5 seconds.
 
 ---
 
@@ -144,6 +143,7 @@ builder.To("file://output")
 | `preMove`               | string   | `""`       | Move file before processing                                                   |
 | `move`                  | string   | `""`       | Directory the file is moved to after processing                               |
 | `moveFailed`            | string   | `""`       | Directory the file is moved to on failure                                     |
+| `recursive`             | bool     | `false`    | Also consume the files of the subdirectories                                  |
 | `readLock`              | string   | `changed`  | Read lock strategy (`none`, `changed`, `rename`, `markerFile`)                |
 | `readLockTimeout`       | Duration | `10s`      | Timeout waiting to acquire read lock                                          |
 | `readLockCheckInterval` | Duration | `100ms`    | Interval between read lock checks                                             |
@@ -151,6 +151,10 @@ builder.To("file://output")
 | `readLockMinAge`        | Duration | `0`        | Minimum file age                                                              |
 | `maxSeenEntries`        | int      | `100000`   | Files remembered to skip duplicate events; oldest evicted first (`0` = unlimited) |
 | `fileExist`             | string   | `Override` | Behavior if destination file exists (`Override`, `Append`, `Fail`, `Ignore`) |
+
+`file:input`, `file://input` and `file:///abs/input` all name a directory. An
+unknown `fileExist` or `readLock` value is an error (their case is ignored), for
+`file` as for `ftp`, `sftp` and `smb`.
 
 A relative `move` / `moveFailed` directory is resolved next to the consumed
 file: with `From("file:///data/in?move=.done")`, `/data/in/a.txt` ends up in
@@ -163,7 +167,7 @@ Files already present when the route starts are consumed in the background:
 #### Headers
 
 ##### Set on Consumer Exchanges
-- `CamelFileName`: The relative file name
+- `CamelFileName`: The path of the file relative to the endpoint directory, with `/` separators: `a.txt`, or `sub/a.txt` with `recursive=true`. A producer therefore recreates the source tree and creates the missing directories. Use `${file:onlyname}` to drop the directories. The `ftp`, `sftp` and `smb` consumers set it the same way.
 - `CamelFilePath`: The full path of the file
 - `CamelFileLength`: The file size in bytes
 - `CamelFileLastModified`: Last modification timestamp (`time.Time`)
@@ -221,6 +225,13 @@ builder.To("ftp://host:21/outgoing?binary=true")
 | `readLockCheckInterval` | Duration | `1s`    | Interval between read lock checks                                  |
 | `readLockMinLength`     | int64    | `0`     | Minimum file size in bytes                                         |
 | `readLockMinAge`        | Duration | `0`     | Minimum file age                                                   |
+
+The producer creates the missing directories of the destination path. `Stop()`
+lets a consumer finish the file it is processing (up to 5 seconds), so that the
+file is deleted, moved or unlocked. `move` and `moveFailed` are directories of
+the server, not relative to the file; with `recursive=true` the subdirectory of
+the file is kept: `/in/sub/a.txt` ends up in `/done/sub/a.txt` with `move=/done`.
+The same applies to `sftp` and `smb`.
 
 With `fileExist=Append`, the producer uses native FTP `APPE` (`Append`).
 `CamelFileName` and remote paths are validated with `ValidateRemotePath` /
@@ -331,7 +342,8 @@ The producer sends **POST** unless `CamelHttpMethod` is set on the exchange
 (a `From(http).To(http)` proxy therefore forwards the inbound method).
 
 Inbound request headers are also copied onto the exchange (see response
-headers below).
+headers below). The values of a repeated header are joined with `, ` (`; ` for
+`Cookie`), as RFC 9110 allows.
 
 #### Authentication, TLS, rate limiting (consumer middleware)
 
@@ -492,6 +504,9 @@ The producer also sets `CamelHttpResponseCode` (int) and
   generic `500 internal server error` and logs the detail, which may carry SQL
   text, file paths or driver messages.
 
+- The default client uses the proxy of the `HTTP_PROXY`, `HTTPS_PROXY` and
+  `NO_PROXY` environment variables, like `net/http`.
+
 #### Shutdown
 
 The consumer goroutine is tracked by an internal `WaitGroup` and `Stop()`
@@ -648,7 +663,7 @@ All non-secret options are read strictly from the URI query string.
 | `allowedDomains` | C | string | `""` | Comma-separated allowed sender email domains (empty = allow all) |
 | `allowedEmails` | C | string | `""` | Comma-separated allowed sender email addresses (empty = allow all) |
 | `ignoreSelfMessages` | C | bool | `true` | Ignore messages sent by the bot itself (loop prevention) |
-| `ignoreEmptyMessages` | C | bool | `true` | Ignore messages with empty/whitespace-only text (`false` for file-only messages) |
+| `ignoreEmptyMessages` | C | bool | `true` | Ignore messages with neither text nor files |
 | `maxConcurrency` | C | int | `10` | Maximum concurrent inbound message workers |
 | `shutdownTimeout` | C | duration | `10s` | Timeout for `Disconnect()` during `Stop()` |
 | `pingInterval` | C | duration | `15s` | Mercury WebSocket ping interval |
@@ -702,7 +717,7 @@ exchange.In.SetHeader(nats.CamelNATSSubject, "urgent-orders")
 
 - `CamelNATSSubject` - Subject of the received message or target subject for publishing.
 
-Credentials embedded in `servers` (such as `user:pass@` or `token@`) are masked in `URI()` and logs. Connections are established lock-free with context support while preserving automatic reconnection after startup.
+Credentials embedded in `servers` (such as `user:pass@` or `token@`) are masked in `URI()` and logs. Connections are established lock-free with context support while preserving automatic reconnection after startup. When a connection is closed for good (after its last reconnection attempt), the next `Send` opens a new one.
 
 ### Kafka
 
@@ -727,7 +742,8 @@ builder.From("direct:publish").
 |---|---|---|---|
 | `brokers` | string | `localhost:9092` | Comma-separated list of Kafka broker addresses |
 | `groupId` | string | `""` | Kafka consumer group ID |
-| `partition` | int | `-1` | Target partition (when not using consumer group) |
+| `partition` | int | `-1` | Partition to consume when no `groupId` is set. A consumer needs one of the two: creating it fails otherwise |
+| `acks` | string | `all` | Producer: acknowledgements to wait for before a message counts as sent: `all` in-sync replicas, `one` (partition leader only) or `none` (a lost message is not reported) |
 | `clientId` | string | `""` | Client identifier |
 | `allowHeaderOverride` | bool | `false` | Allow `CamelKafkaTopic`, `CamelKafkaPartitionKey` and `CamelKafkaKey` to override the URI when producing |
 | `forwardHeaders` | string | `""` | Comma-separated allowlist of exchange headers forwarded as Kafka record headers; when set, ONLY those headers are propagated |
@@ -835,6 +851,9 @@ exchange.In.SetHeader("CamelStompDestination", "/queue/urgent-orders")
 > bytes in destinations, hosts, credentials, or headers are blocked to prevent
 > frame injection.
 
+The producer reconnects when its connection was closed: the send that finds it
+closed is tried again once on a new connection.
+
 The consumer uses a dedicated broker connection and flushes pending ACKs cleanly during shutdown. With `ack=client` or `ack=client-individual`, a message is acknowledged only
 after the route processed it successfully; a processing failure is retried
 (see `maxRedeliveries`) before any acknowledgement is sent, so the broker
@@ -905,6 +924,12 @@ builder.From("direct:invoke").
 > `Set-Cookie`, `WWW-Authenticate`) from outgoing RPC metadata. Set
 > `forwardHeaders` for an explicit allowlist when you want stricter control.
 
+The HTTP headers that describe a connection or a message framing (`Connection`,
+`Host`, `Content-Length`, `Transfer-Encoding`...) are never forwarded. A header
+that is not valid gRPC metadata, such as a value with non-ASCII characters, is
+skipped, unless `forwardHeaders` lists it: the call then fails. Use a name ending
+in `-bin` for binary values.
+
 ---
 
 ### Redis
@@ -926,7 +951,7 @@ builder.To("redis://localhost:6379?command=SET&key=mykey")
 
 **Supported Commands:**
 
-- `SET`: Saves the exchange body (`string`, `[]byte`, or formatted scalar) as the value of `key` (binary-safe for `[]byte`).
+- `SET`: Saves the exchange body (`string`, `[]byte`, `io.Reader` or scalar) as the value of `key` (binary-safe for `[]byte`).
 - `GET`: Retrieves the value of `key` and writes it to `Out.Body`. On a miss (`redis.Nil`), both `In.Body` and `Out.Body` are cleared to `nil`.
 - `DEL`: Deletes `key` and writes the number of affected keys to `Out.Body`.
 - `PUBLISH`: Publishes the exchange body (binary-safe for `[]byte`) to the specified channel/key.
@@ -1221,7 +1246,7 @@ endpoint, _ := ctx.CreateEndpoint(
 |--------------|----------|---------------------------|----------------------------------------------------------|
 | `model`      | string   | required (chat/generate)  | Model name                                                |
 | `host`       | string   | `http://localhost:11434`  | Ollama server base URL (must be `http(s)` with host)      |
-| `system`     | string   | `""`                      | System prompt (generate mode only)                       |
+| `system`     | string   | `""`                      | System prompt (chat and generate modes)                  |
 | `keepAlive`  | duration | unset                     | Model retention in memory (e.g. `5m`, `30s`)            |
 | `think`      | string   | unset                     | Reasoning effort: `true`/`false`/`low`/`medium`/`high`/`max` (validated at endpoint creation) |
 | `format`     | string   | unset                     | Structured output format (e.g. `json`)                   |
@@ -1345,6 +1370,8 @@ builder.To("smtps://smtp.gmail.com:465?to=recipient@example.com&subject=Hello")
 
 Addresses are validated strictly with `net/mail` to prevent ESMTP injection. Once the server accepts a message (`250 OK` on `DATA`), a failing `QUIT` is logged rather than retried so duplicates are not delivered.
 
+A subject or a display name with non-ASCII characters is encoded (RFC 2047). Attachments are the headers named `CamelMailAttachment_<file name>`.
+
 ---
 
 ### IMAP/IMAPS (Receive)
@@ -1370,6 +1397,8 @@ builder.From("imaps://imap.gmail.com:993?folderName=INBOX&idle=true")
 
 IMAP fetches messages with `BODY.PEEK[]` (preserving `\Seen` on failed routes) and enforces stream-bounded reads up to `maxMessageSize`. MIME decoding handles non-UTF-8 charsets via `go-message/charset` and sanitizes `Content-Disposition` attachment filenames.
 
+A message made of several text or HTML parts gives a body holding all of them. Attachments with the same name are numbered: `scan.pdf`, `scan-2.pdf`. With `fetchSize`, the messages that failed are retried after the others, so that they cannot keep them from being processed. In IDLE mode, the messages beyond `fetchSize` are fetched right after the first ones.
+
 ---
 
 ### POP3/POP3S (Receive)
@@ -1385,9 +1414,17 @@ The POP3 consumer honours the same `maxMessageSize` option as IMAP (default
 raw RFC 5322 bytes with `RetrRaw`/MIME parsing and issuing `QUIT` cleanly after
 `DELE` so deletions commit.
 
-With `disconnect=false` (default), the POP3 connection is kept between polls,
-like the IMAP consumer. Set `disconnect=true` to re-authenticate for each poll
-(useful with servers that drop idle connections).
+Each message is processed once. POP3 has no "read" flag, so the consumer
+remembers the unique IDs (`UIDL`) of the messages it has processed and that are
+still in the mailbox. They are kept in memory: after a restart, the messages left
+in the mailbox are processed again. Use `delete=true`, or an idempotent consumer
+on `${header.Message-ID}`, to avoid it. A failed message is retried by the next
+poll. Without `UIDL` support on the server, every poll processes the whole
+mailbox: a warning is logged.
+
+The consumer opens a session for each poll (`disconnect=true`, the default for
+POP3), because a POP3 session does not see the messages that arrive after it was
+opened and locks the mailbox. `disconnect=false` keeps the session open.
 
 ---
 
@@ -1495,11 +1532,14 @@ Whether a statement is run as a query (result set) or an update (affected
 rows) is decided from its leading keyword, ignoring leading comments and
 parentheses. `SELECT`, `WITH` (CTE), `VALUES`, `TABLE`, `SHOW`, `EXPLAIN`,
 `DESCRIBE` and `PRAGMA` return rows, as does any statement carrying a
-`RETURNING` clause:
+`RETURNING` clause. For `WITH`, the statement that follows the common table
+expressions decides:
 
 ```sql
 WITH recent AS (SELECT * FROM orders WHERE ts > ?)
 SELECT id, total FROM recent          -- result set
+WITH old AS (SELECT id FROM orders WHERE ts < ?)
+DELETE FROM orders WHERE id IN (SELECT id FROM old)   -- affected rows
 INSERT INTO users(name) VALUES (?) RETURNING id   -- result set
 ```
 
@@ -1558,7 +1598,7 @@ sql-stored://logical?dataSourceRef=dsName&procedure=NAME
 
 **Parameter Rules & Directions:**
 
-Pass parameters in deterministic positional order as `[]gocamel.StoredProcedureParam`. Unordered `map[string]any` bodies are **rejected** to avoid random argument transposition.
+Pass parameters in deterministic positional order as `[]gocamel.StoredProcedureParam`, or as a slice of values (`[]any`, `[]string`, `[]int`...), which are all `IN` parameters. Unordered `map[string]any` bodies are **rejected** to avoid random argument transposition.
 
 | Direction             | Status                                                                 |
 |-----------------------|------------------------------------------------------------------------|
@@ -1736,7 +1776,7 @@ builder.To("exec:ls -la")
 |-----------------------|--------|---------|------------------------------------------------------|
 | `args`                | string | `""`    | Command arguments                                    |
 | `workingDir`          | string | `""`    | Working directory                                    |
-| `timeout`             | int    | `0`     | Timeout in ms (0=no timeout)                         |
+| `timeout`             | int    | `0`     | Timeout in ms (0=no timeout). On Unix, the processes started by the command are killed with it |
 | `outFile`             | string | `""`    | Read the result from this file instead of stdout     |
 | `useStderrOnEmpty`    | bool   | `false` | Use stderr as body when stdout is empty              |
 | `allowHeaderOverride` | bool   | `false` | Allow `CamelExecCommand*` headers to override the URI |
@@ -1828,6 +1868,18 @@ builder.From("ftp://host/incoming?delay=30s&include=*.xml")
 | `include` | string   | `""`    | Include pattern |
 | `exclude` | string   | `""`    | Exclude pattern |
 
+### Message Bodies
+
+Components that send the body as bytes (`net`, `file`, `ftp`, `sftp`, `smb`,
+`kafka`, `nats`, `stomp`, `redis`, `grpc`, `mail`, `telegram`, `webex`, the AI
+components, the `exec` standard input) accept `[]byte`, `string`, `io.Reader`,
+numbers, booleans, errors and `fmt.Stringer` values. A map, a slice or a struct
+is an error: marshal it first, for instance with `MarshalJson()`. The Go
+representation of such a value (`map[id:1]`) means nothing to the receiver.
+
+Custom components get the same conversion with `gocamel.PayloadBytes(body)`, and
+the text of a header or of a Simple value with `gocamel.FormatValue(value)`.
+
 ---
 
 ## Component Summary Table
@@ -1869,7 +1921,7 @@ builder.From("ftp://host/incoming?delay=30s&include=*.xml")
 - **Kafka / STOMP:** failed processing is retried with a fresh exchange before fetching the next record (Kafka) or message (STOMP), with an exponential backoff from `redeliveryDelay` up to `maxRedeliveryDelay`. After `maxRedeliveries` redeliveries (default `10`, about 80 s with the default delays) the consumer gives up on the message: it logs it at error level and commits/acknowledges it so the partition or subscription is not blocked forever. Use a `DeadLetterChannel` to keep such messages, or set `maxRedeliveries=-1` to retry until the route succeeds (the consumer then stays blocked on a permanently failing message). A message the route sent to a `DeadLetterChannel` is committed/acknowledged right away and never redelivered, even with `DeadLetterHandled(false)`: redelivering it would dead-letter a duplicate on every attempt. Kafka producers use `&kafka.Hash{}` key balancing and validate partition bounds (`[0, math.MaxInt32)`). Kafka offset commits use shutdown-safe contexts and retry failures cleanly without repeating successful processing; fetch errors retry until reader close. The resolved Kafka topic is set on each message, so configured and header-overridden topics work together.
 - **FTP:** each producer leases its connection exclusively for the complete transfer. Concurrent sends and `Stop` cannot interleave FTP commands; a sender waiting for the lease can cancel.
 - **MongoDB:** `save` preserves the input document’s `_id`, including when replacement fails, so retry keeps targeting the same document. `findOne` clears `In.Body` and `Out.Body` to `nil` (`CamelMongoDbResultTotal=0`) when no document matches.
-- **Mail:** IMAP IDLE reacts to mailbox notifications by ending IDLE, searching for messages and re-entering IDLE. Existing messages are searched before the first IDLE, messages are fetched with `BODY.PEEK[]` and deleted via `UIDExpunge`, and POP3 fetches via `RetrRaw` and sends `QUIT` after `DELE`.
+- **Mail:** IMAP IDLE reacts to mailbox notifications by ending IDLE, searching for messages and re-entering IDLE. Existing messages are searched before the first IDLE, messages are fetched with `BODY.PEEK[]` and deleted via `UIDExpunge`. POP3 fetches via `RetrRaw`, sends `QUIT` after `DELE`, and deletes again at the next poll, without processing them again, the messages whose deletion was lost with the connection.
 - **Cron:** `Stop` prevents new executions and waits for active jobs before returning, including when pausing a job; idle schedulers shut down cleanly and each entry tracks its owning `*cron.Cron` scheduler.
 - **Redis:** clients are shared by active producers and consumers and closed when the last owner stops. Stopping one producer leaves other owners usable; stopped route consumers release their registration so the route can restart.
 - **File:** a URI ending in `/` denotes a directory even before it exists; `CamelFileName` is required when writing to a directory and confined inside it.

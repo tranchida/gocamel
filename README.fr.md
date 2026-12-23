@@ -366,6 +366,15 @@ corps `[]byte` produit désormais une seule part au lieu d'un exchange par
 octet, et le consommateur HTTP ne renvoie plus les en-têtes entrants inchangés
 dans sa réponse.
 
+**Changements de la prochaine version.** Les messages perdus ou altérés sans erreur échouent désormais ou arrivent intacts. Ces points peuvent demander une action :
+
+- **Corps :** une map, un slice ou une struct envoyée à un composant fichier, messagerie, mail, gRPC, réseau ou IA est une erreur, au lieu d'être envoyée sous sa représentation Go. Sérialisez-la d'abord (`MarshalJson()`).
+- **`kafka` :** le producteur attend tous les réplicas synchronisés (`acks=one` ou `acks=none` pour l'assouplir), et un consommateur a besoin de `groupId` ou de `partition`.
+- **`file`, `ftp`, `sftp`, `smb` :** avec `recursive=true`, `CamelFileName` contient le chemin relatif (`sub/a.txt` ; `${file:onlyname}` donne le nom seul), et les options distantes `move`/`moveFailed` conservent le sous-répertoire. Une valeur inconnue de `fileExist` ou de `readLock` est une erreur.
+- **Idempotent consumer :** un message sans clé échoue au lieu d'être écarté comme doublon.
+- **JSON :** les entiers au-delà de 2^53 sont décodés en `json.Number` au lieu d'un `float64` arrondi.
+- **`http` :** les valeurs d'un header de requête répété sont jointes par `, `, et le client par défaut utilise les variables d'environnement de proxy.
+
 **Changements de la version v1.0.0.** Ces correctifs de sécurité, concurrence et sémantique introduisent des changements visibles ou incompatibles :
 
 - **Paramètres `sql-stored` :** les corps `map[string]any` non ordonnés sont rejetés (passez une slice ordonnée `[]gocamel.StoredProcedureParam`), et les paramètres `ParamDirectionOut` / `ParamDirectionInOut` retournent une erreur au lieu d'être liés silencieusement en `IN`.

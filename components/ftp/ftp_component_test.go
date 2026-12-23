@@ -249,6 +249,8 @@ type fakeFTPServer struct {
 	sizeErrCode  int
 	stallList    bool
 	stallRetr    bool
+	stallStor    bool // never acknowledges an upload
+	strictDirs   bool // refuses an upload to a missing directory
 	dataStalled  chan struct{}
 	releaseStall chan struct{}
 	stallOnce    sync.Once
@@ -600,6 +602,16 @@ func (s *fakeFTPServer) serveConn(conn net.Conn) {
 				continue
 			}
 			norm := path.Clean(strings.TrimPrefix(arg, "/"))
+			s.mu.Lock()
+			refused := s.strictDirs && !s.dirs[path.Dir(norm)]
+			stall := s.stallStor
+			s.mu.Unlock()
+			if refused {
+				_ = dataLn.Close()
+				dataLn = nil
+				_, _ = fmt.Fprint(conn, "553 Could not create file\r\n")
+				continue
+			}
 			_, _ = fmt.Fprint(conn, "150 Opening data connection\r\n")
 			dc, err := dataLn.Accept()
 			_ = dataLn.Close()
@@ -613,6 +625,11 @@ func (s *fakeFTPServer) serveConn(conn net.Conn) {
 			if readErr != nil {
 				_, _ = fmt.Fprint(conn, "426 Connection closed\r\n")
 				continue
+			}
+			if stall {
+				s.stallOnce.Do(func() { close(s.dataStalled) })
+				<-s.releaseStall
+				return
 			}
 			s.mu.Lock()
 			if dir := path.Dir(norm); dir != "." {
@@ -891,7 +908,7 @@ func TestFTPConsumer_SkipsMoveDirRecursiveAndMkdirAndMaxMessagesPerPoll(t *testi
 			processed.Lock()
 			seen[name]++
 			processed.Unlock()
-			if name == "b.txt" {
+			if name == "sub/b.txt" {
 				return errors.New("boom")
 			}
 			return nil
@@ -902,7 +919,7 @@ func TestFTPConsumer_SkipsMoveDirRecursiveAndMkdirAndMaxMessagesPerPoll(t *testi
 
 		require.Eventually(t, func() bool {
 			_, okDone := srv.getFile("in/.done/a.txt")
-			_, okErr := srv.getFile("in/.error/b.txt")
+			_, okErr := srv.getFile("in/.error/sub/b.txt")
 			return okDone && okErr
 		}, 3*time.Second, 20*time.Millisecond)
 
@@ -913,11 +930,7 @@ func TestFTPConsumer_SkipsMoveDirRecursiveAndMkdirAndMaxMessagesPerPoll(t *testi
 		require.NoError(t, consumer.Stop())
 
 		processed.Lock()
-		assert.Equal(t, 1, seen["a.txt"])
-		assert.Equal(t, 1, seen["b.txt"])
-		assert.Zero(t, seen["already.txt"])
-		assert.Zero(t, seen["older.txt"])
-		assert.Zero(t, seen["failed.txt"])
+		assert.Equal(t, map[string]int{"a.txt": 1, "sub/b.txt": 1}, seen)
 		processed.Unlock()
 
 		for _, listedDir := range srv.listed() {
@@ -939,7 +952,7 @@ func TestFTPConsumer_SkipsMoveDirRecursiveAndMkdirAndMaxMessagesPerPoll(t *testi
 		require.NoError(t, err)
 		consumer, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
 			name, _ := ex.GetIn().GetHeaderAsString(gocamel.CamelFileName)
-			if name == "b.txt" {
+			if name == "sub/b.txt" {
 				return errors.New("boom")
 			}
 			return nil
@@ -950,7 +963,7 @@ func TestFTPConsumer_SkipsMoveDirRecursiveAndMkdirAndMaxMessagesPerPoll(t *testi
 
 		require.Eventually(t, func() bool {
 			_, okDone := srv.getFile("in/.archive/done/a.txt")
-			_, okErr := srv.getFile("in/.archive/err/b.txt")
+			_, okErr := srv.getFile("in/.archive/err/sub/b.txt")
 			return okDone && okErr
 		}, 3*time.Second, 20*time.Millisecond)
 
@@ -1178,7 +1191,7 @@ func TestFTPConsumer_ReadLocksPostProcessingAndEdgeCases(t *testing.T) {
 		// Unsupported body type.
 		exBadBody := gocamel.NewExchange(context.Background())
 		exBadBody.GetIn().SetHeader(gocamel.CamelFileName, "a.txt")
-		exBadBody.SetBody(12345)
+		exBadBody.SetBody(map[string]any{"a": 1})
 		require.Error(t, prod.Send(exBadBody))
 
 		// Reader body exceeding maxMessageSize.
@@ -1207,4 +1220,150 @@ func TestFTPConsumer_ReadLocksPostProcessingAndEdgeCases(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "ok2", got2)
 	})
+}
+
+func TestRelativeName(t *testing.T) {
+	for _, tc := range [][3]string{
+		{".", "a.txt", "a.txt"},
+		{"/", "/sub/a.txt", "sub/a.txt"},
+		{"in", "in/a.txt", "a.txt"},
+		{"/in/", "/in/sub/er/a.txt", "sub/er/a.txt"},
+		{`in\box`, `in\box\sub\a.txt`, "sub/a.txt"},
+	} {
+		if got := relativeName(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("relativeName(%q, %q) = %q, want %q", tc[0], tc[1], got, tc[2])
+		}
+	}
+}
+
+func TestEndpoint_RejectsUnknownOptionValues(t *testing.T) {
+	for _, query := range []string{"fileExist=Overwrite", "readLock=change"} {
+		if _, err := NewFTPComponent().CreateEndpoint("ftp://localhost/share/in?" + query); err == nil {
+			t.Errorf("%s: expected an error", query)
+		}
+	}
+}
+
+// Stopping used to close the connection under the exchange in progress: the
+// file was processed but not deleted, and processed again after a restart.
+func TestFTPConsumer_StopLetsTheCurrentFileFinish(t *testing.T) {
+	for _, query := range []string{"delete=true", "delete=true&disconnect=true", "delete=true&readLock=rename", "move=done&readLock=markerFile"} {
+		t.Run(query, func(t *testing.T) {
+			srv := newFakeFTPServer(t, "tcp", "127.0.0.1:0")
+			srv.addFile("/in/a.txt", "one")
+			srv.addFile("/in/b.txt", "two")
+			ep, err := NewFTPComponent().CreateEndpoint("ftp://" + srv.addr() + "/in?initialDelay=0s&delay=1h&" + query)
+			require.NoError(t, err)
+
+			started, release := make(chan struct{}), make(chan struct{})
+			var routed atomic.Int32
+			consumer, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(*gocamel.Exchange) error {
+				if routed.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return nil
+			}))
+			require.NoError(t, err)
+			require.NoError(t, consumer.Start(context.Background()))
+			<-started
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- consumer.Stop() }()
+			select {
+			case <-stopped:
+				t.Fatal("Stop did not wait for the exchange")
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(release)
+			require.NoError(t, <-stopped)
+
+			_, left := srv.getFile("/in/a.txt")
+			assert.False(t, left, "the processed file must be deleted or moved")
+			for _, lock := range []string{".camelLock", ".camelExclusiveReadLock"} {
+				_, left = srv.getFile("/in/a.txt" + lock)
+				assert.False(t, left, lock)
+			}
+			content, _ := srv.getFile("/in/b.txt")
+			assert.Equal(t, "two", content, "no other file is consumed once stopped")
+			assert.EqualValues(t, 1, routed.Load())
+		})
+	}
+}
+
+func TestFTPConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
+	srv := newFakeFTPServer(t, "tcp", "127.0.0.1:0")
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		srv.addFile("/in/"+name, name)
+	}
+	ep, err := NewFTPComponent().CreateEndpoint("ftp://" + srv.addr() + "/in?initialDelay=0s&delay=1h&recursive=true&include=^x&move=/done")
+	require.NoError(t, err)
+	received := make(chan [2]string, 10)
+	consumer, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
+		name, _ := ex.GetHeaderAsString(gocamel.CamelFileName)
+		received <- [2]string{name, gocamel.FormatValue(ex.GetIn().GetBody())}
+		return nil
+	}))
+	require.NoError(t, err)
+	require.NoError(t, consumer.Start(context.Background()))
+	t.Cleanup(func() { _ = consumer.Stop() })
+	for range 3 {
+		select {
+		case got := <-received:
+			assert.Equal(t, got[1], got[0])
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing file")
+		}
+	}
+	require.NoError(t, consumer.Stop())
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		content, _ := srv.getFile("done/" + name)
+		assert.Equal(t, name, content, "moved files must not overwrite each other")
+	}
+}
+
+func TestFTPProducer_CreatesMissingDirectories(t *testing.T) {
+	srv := newFakeFTPServer(t, "tcp", "127.0.0.1:0")
+	srv.strictDirs = true
+	for _, query := range []string{"", "?fileExist=append", "?fileExist=fail"} {
+		ep, err := NewFTPComponent().CreateEndpoint("ftp://" + srv.addr() + "/out/" + query)
+		require.NoError(t, err)
+		producer, err := ep.CreateProducer()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = producer.Stop() })
+		name := fmt.Sprintf("d%d/sub/a.txt", len(query))
+		ex := gocamel.NewExchange(t.Context())
+		ex.GetIn().SetBody("x")
+		ex.GetIn().SetHeader(gocamel.CamelFileName, name)
+		require.NoError(t, producer.Send(ex), query)
+		content, _ := srv.getFile("out/" + name)
+		assert.Equal(t, "x", content)
+	}
+}
+
+// The library has no timeout once connected: a silent server blocked Send, and
+// then Stop, forever.
+func TestFTPProducer_CancelledSendReturns(t *testing.T) {
+	srv := newFakeFTPServer(t, "tcp", "127.0.0.1:0")
+	srv.stallStor = true
+	ep, err := NewFTPComponent().CreateEndpoint("ftp://" + srv.addr() + "/out/")
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ex := gocamel.NewExchange(ctx)
+	ex.GetIn().SetBody("x")
+	ex.GetIn().SetHeader(gocamel.CamelFileName, "a.txt")
+	sent := make(chan error, 1)
+	go func() { sent <- producer.Send(ex) }()
+	<-srv.dataStalled
+	cancel()
+	select {
+	case err := <-sent:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send is still blocked")
+	}
+	require.NoError(t, producer.Stop())
 }

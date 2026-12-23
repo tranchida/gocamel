@@ -1,6 +1,7 @@
 package gocamel
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -46,6 +47,10 @@ func toFloat64(val interface{}) float64 {
 			return n
 		}
 		return 0
+	case []byte:
+		return toFloat64(string(v))
+	case json.Number:
+		return toFloat64(string(v))
 	case bool:
 		if v {
 			return 1

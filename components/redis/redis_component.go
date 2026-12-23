@@ -242,16 +242,12 @@ func (p *RedisProducer) Send(exchange *gocamel.Exchange) error {
 		}
 	}
 
-	var payload any
-	switch b := exchange.In.GetBody().(type) {
-	case []byte:
-		payload = b
-	case string:
-		payload = b
-	case nil:
-		payload = ""
-	default:
-		payload = fmt.Sprintf("%v", b)
+	var payload []byte
+	if cmd == "SET" || cmd == "PUBLISH" {
+		var err error
+		if payload, err = gocamel.PayloadBytes(exchange.In.GetBody()); err != nil {
+			return fmt.Errorf("redis: %w", err)
+		}
 	}
 
 	switch cmd {

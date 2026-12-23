@@ -163,3 +163,52 @@ func TestSimplePredicate_InvalidPredicateFailsAtBuild(t *testing.T) {
 	_, err = ctx.CreateRouteBuilder().From("direct:c").Validate("${header.a} == ").Build()
 	assert.Error(t, err)
 }
+
+func TestSimplePredicate_LogicalOperatorsBetweenPlaceholders(t *testing.T) {
+	ex := NewExchange(context.Background())
+	ex.In.SetHeader("t", true)
+	ex.In.SetHeader("f", false)
+	ex.In.SetHeader("type", "order")
+
+	for expr, want := range map[string]bool{
+		"!${header.t}":                               false,
+		"!${header.f}":                               true,
+		"not ${header.t}":                            false,
+		"not ${header.f}":                            true,
+		"not ${header.type} == 'order'":              false,
+		"not ${header.type} == 'invoice'":            true,
+		"${header.t} and ${header.f}":                false,
+		"${header.t} and ${header.t}":                true,
+		"${header.f} or ${header.f}":                 false,
+		"${header.f} or ${header.t}":                 true,
+		"${header.t} and not ${header.f}":            true,
+		"${header.t} && !${header.t}":                false,
+		"${header.type not contains 'x'}":            true,
+		"${header.type} not contains 'ord'":          false,
+		"${header.t} and ${header.type} == 'order'":  true,
+		"${header.f} or ${header.type} == 'invoice'": false,
+	} {
+		tmpl, err := ParseSimpleTemplate(expr)
+		require.NoError(t, err, expr)
+		require.NoError(t, tmpl.PredicateError(), expr)
+		got, err := tmpl.EvaluateAsBool(ex)
+		require.NoError(t, err, expr)
+		assert.Equal(t, want, got, expr)
+	}
+
+	// The same words keep their string semantics outside of a predicate.
+	tmpl, err := ParseSimpleTemplate("${header.type} and not ${header.t}!")
+	require.NoError(t, err)
+	text, err := tmpl.EvaluateAsString(ex)
+	require.NoError(t, err)
+	assert.Equal(t, "order and not true!", text)
+}
+
+func TestSimplePredicate_UppercaseWordOperatorFailsAtBuild(t *testing.T) {
+	ctx := NewCamelContext()
+	ctx.AddComponent("direct", NewDirectComponent())
+	for _, expr := range []string{"${header.a} AND ${header.b}", "NOT ${header.a}", "${header.a} or"} {
+		_, err := ctx.CreateRouteBuilder().From("direct:a").Filter(expr).Build()
+		assert.Error(t, err, expr)
+	}
+}

@@ -153,6 +153,20 @@ func messageHeaderValue(values []string) any {
 	return append([]string(nil), values...)
 }
 
+// joinRequestHeader merges the values of a repeated request header (several
+// X-Forwarded-For or Accept lines) into the equivalent single line, as defined
+// by RFC 9110 section 5.3. Headers that hold a single value keep the first one:
+// joining two of them would forge a third.
+func joinRequestHeader(key string, values []string) string {
+	switch key {
+	case "Authorization", "Proxy-Authorization", "Content-Type", "Content-Length", "Host":
+		return values[0]
+	case "Cookie":
+		return strings.Join(values, "; ")
+	}
+	return strings.Join(values, ", ")
+}
+
 // HTTPComponent represents the HTTP component.
 //
 // The optional consumer-side Middleware is applied to every incoming request
@@ -176,6 +190,8 @@ func NewHTTPComponent() *HTTPComponent {
 			Timeout:       30 * time.Second,
 			CheckRedirect: defaultHTTPCheckRedirect,
 			Transport: &http.Transport{
+				// HTTP_PROXY, HTTPS_PROXY and NO_PROXY, like http.DefaultTransport.
+				Proxy: http.ProxyFromEnvironment,
 				DialContext: (&net.Dialer{
 					Timeout:   10 * time.Second,
 					KeepAlive: 30 * time.Second,
@@ -183,6 +199,10 @@ func NewHTTPComponent() *HTTPComponent {
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 10 * time.Second,
 				ExpectContinueTimeout: 1 * time.Second,
+				// A custom DialContext disables HTTP/2 unless it is requested.
+				ForceAttemptHTTP2: true,
+				MaxIdleConns:      100,
+				IdleConnTimeout:   90 * time.Second,
 			},
 		},
 		maxBodySize:             DefaultMaxBodySize,
@@ -671,13 +691,14 @@ func (c *HTTPConsumer) Start(ctx context.Context) error {
 			if len(values) == 0 || IsCamelHeader(key) {
 				continue
 			}
-			exchange.SetHeader(key, values[0])
-			requestHeaders[key] = values[0]
+			value := joinRequestHeader(key, values)
+			exchange.SetHeader(key, value)
+			requestHeaders[key] = value
 			if authorizationHeaders[key] {
 				if credentials == nil {
 					credentials = make(map[[sha256.Size]byte]struct{})
 				}
-				credentials[credentialFingerprint(key, values[0])] = struct{}{}
+				credentials[credentialFingerprint(key, value)] = struct{}{}
 			}
 		}
 		if credentials != nil {
@@ -752,7 +773,7 @@ func (c *HTTPConsumer) Start(ctx context.Context) error {
 		default:
 			// Fall back to the string representation rather than silently
 			// returning an empty response for non-string bodies.
-			writeResponseBody(w, []byte(fmt.Sprintf("%v", body)), c.uri, writeTimeout)
+			writeResponseBody(w, []byte(FormatValue(body)), c.uri, writeTimeout)
 		}
 	}
 

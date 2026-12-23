@@ -2,6 +2,7 @@ package stomp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-stomp/stomp"
 	"github.com/go-stomp/stomp/frame"
 	"github.com/go-stomp/stomp/server"
 	"github.com/stretchr/testify/assert"
@@ -220,4 +222,53 @@ func TestStompConsumer_ReconnectsAfterBrokerErrorFrame(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("consumer did not reconnect after a broker ERROR frame")
 	}
+}
+
+// A producer whose connection was lost failed until the route was restarted.
+func TestStompProducer_ReconnectsAfterConnectionLoss(t *testing.T) {
+	addr, listener := startDroppableBroker(t)
+	endpoint, err := NewStompComponent().CreateEndpoint("stomp://queue/resilient?host=" + addr)
+	require.NoError(t, err)
+	producer, err := endpoint.CreateProducer()
+	require.NoError(t, err)
+	require.NoError(t, producer.Start(context.Background()))
+	t.Cleanup(func() { _ = producer.Stop() })
+	send := func(body any) error {
+		exchange := gocamel.NewExchange(context.Background())
+		exchange.SetBody(body)
+		return producer.Send(exchange)
+	}
+	require.NoError(t, send("before"))
+
+	e := endpoint.(*StompEndpoint)
+	e.mu.Lock()
+	lost := e.conn
+	e.mu.Unlock()
+	listener.dropAll()
+	// The client notices the loss asynchronously.
+	require.Eventually(t, func() bool {
+		return errors.Is(lost.Send("/queue/other", "", nil), stomp.ErrAlreadyClosed)
+	}, 5*time.Second, 10*time.Millisecond)
+
+	received := startReceivingRoute(t, "stomp://queue/resilient?host="+addr)
+	var wg sync.WaitGroup
+	for range 8 { // concurrent senders share one new connection
+		wg.Go(func() { assert.NoError(t, send("after")) })
+	}
+	wg.Wait()
+	got := map[string]int{}
+	for got["after"] < 8 {
+		select {
+		case body := <-received:
+			got[body]++
+		case <-time.After(5 * time.Second):
+			t.Fatalf("messages lost: %v", got)
+		}
+	}
+	assert.ErrorContains(t, send(map[string]any{"a": 1}), "unsupported body type")
+
+	require.NoError(t, producer.Stop())
+	_, err = e.reconnect(context.Background(), lost)
+	assert.Error(t, err, "a stopped endpoint must not be left with a connection")
+	assert.Nil(t, e.conn)
 }

@@ -1,6 +1,7 @@
 package gocamel
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -83,7 +84,10 @@ func buildPredicate(parts []templatePart, isLiteral bool) (string, error) {
 }
 
 // hasOperatorOutside reports whether a comparison, logical or predicate
-// keyword operator appears outside the placeholder ranges.
+// keyword operator appears outside the placeholder ranges. The word operators
+// are matched whatever their case: the parser only knows the lowercase forms,
+// so "${a} AND ${b}" is reported as malformed instead of being evaluated as a
+// (truthy) string.
 func hasOperatorOutside(tokens []simpleToken, placeholders [][2]int) bool {
 	for _, tok := range tokens {
 		inside := false
@@ -97,10 +101,14 @@ func hasOperatorOutside(tokens []simpleToken, placeholders [][2]int) bool {
 			continue
 		}
 		switch tok.kind {
-		case tokEq, tokNe, tokGt, tokGe, tokLt, tokLe, tokAnd, tokOr:
+		case tokEq, tokNe, tokGt, tokGe, tokLt, tokLe, tokAnd, tokOr, tokNot:
 			return true
 		case tokIdent:
 			if isPredicateKeyword(tok.text) {
+				return true
+			}
+			switch strings.ToLower(tok.text) {
+			case "and", "or", "not":
 				return true
 			}
 		}
@@ -138,6 +146,10 @@ func resultAsBool(result any) bool {
 	switch v := result.(type) {
 	case bool:
 		return v
+	case []byte:
+		return resultAsBool(string(v))
+	case json.Number:
+		return resultAsBool(string(v))
 	case string:
 		s := strings.ToLower(strings.TrimSpace(v))
 		switch s {

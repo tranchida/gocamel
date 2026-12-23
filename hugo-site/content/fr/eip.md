@@ -182,7 +182,7 @@ builder.From("direct:start").
 
 ## Wire Tap
 
-Envoie une copie de l'exchange à un endpoint secondaire de manière asynchrone (fire-and-forget), sans bloquer la route principale. La copie est indépendante : les modifications sur l'exchange tapé n'affectent pas la route principale et vice-versa.
+Envoie une copie de l'exchange à un endpoint secondaire de manière asynchrone (fire-and-forget) : la route principale n'attend pas le traitement du tap. La copie est indépendante : les modifications sur l'exchange tapé n'affectent pas la route principale et vice-versa.
 
 ```go
 builder.From("direct:start").
@@ -194,7 +194,7 @@ builder.From("direct:start").
 
 1. Crée une **copie profonde** (deep copy) de l'exchange.
 2. Prend un créneau de concurrence (borné à `DefaultMaxConcurrency` = 10, configurable via `SetMaxConcurrency`) et lance une goroutine qui envoie la copie à l'endpoint spécifié.
-3. Retourne immédiatement — la route principale continue sans attendre.
+3. Rend la main sans attendre la livraison. Quand le nombre maximal de taps est déjà en cours, la route principale attend que l'un d'eux se termine : un endpoint de tap plus lent que la route la ralentit, au lieu d'accumuler des copies en mémoire.
 4. L'exchange tapé s'exécute sous un contexte enfant annulable du cycle de vie de la route : il survit aux contextes de requête courts tout en étant annulé proprement lors de `Route.Stop()`.
 5. Les erreurs lors du tap sont loggées mais ne sont pas propagées à la route principale.
 
@@ -337,11 +337,12 @@ builder.From("direct:start").
 
 **Notes :**
 
-- Utilise un compteur à fenêtre fixe — pour un lissage plus fin, réduire la durée de la fenêtre
-- Bloquant : le goroutine attend que la fenêtre autorise le passage
+- Utilise un seau à jetons : jusqu'à `maxRequests` exchanges passent d'un coup, puis un toutes les
+  `timePeriod / maxRequests`. Un `maxRequests` plus petit avec un `timePeriod` plus court donne un flux plus régulier
+- Bloquant : le goroutine attend qu'un jeton soit disponible
 - `maxRequests` et `timePeriod` doivent être supérieurs à zéro ; les valeurs invalides retournent une erreur au lieu de
   bloquer indéfiniment
-- Si le contexte de l'exchange est annulé pendant l'attente de la fenêtre suivante, `Process` retourne une erreur
+- Si le contexte de l'exchange est annulé pendant l'attente d'un jeton, `Process` retourne une erreur
 
 ---
 
@@ -563,7 +564,8 @@ builder.From("direct:start").
 
 **Fonctionnement :**
 
-1. Évalue l'expression pour obtenir une clé unique.
+1. Évalue l'expression pour obtenir une clé unique. Un exchange sans clé (header absent, valeur vide) échoue avec une
+   erreur : il ne peut pas être identifié et n'est pas pris pour un doublon.
 2. Vérifie si la clé existe déjà dans le dépôt (repository).
 3. Si elle n'est pas présente, ajoute la clé immédiatement (bloquant les doublons
    concurrents) et continue le traitement.

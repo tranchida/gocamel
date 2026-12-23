@@ -131,7 +131,9 @@ func (c *MailComponent) SetDefaultSubject(subject string) {
 //	copyTo             : Copy messages to this folder after processing
 //	connectionTimeout  : Connection timeout in ms (default: 30000)
 //	pollDelay          : Delay between polls for consumers (ms, default: 60000)
-//	disconnect         : Disconnect after each poll (consumer)
+//	disconnect         : Disconnect after each poll (consumer, default: true for
+//	                     POP3, whose sessions do not see the messages that arrive
+//	                     after they are opened, false for IMAP)
 //	peek               : Mark messages as SEEN only after successful processing
 //	fetchSize          : Max messages to retrieve per poll (default: -1 = unlimited)
 //	skipFailedMessage  : Skip messages that fail (consumer)
@@ -206,7 +208,7 @@ func (c *MailComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 		unseen:              q.Get("unseen") != "false", // default: true
 		moveTo:              q.Get("moveTo"),
 		copyTo:              q.Get("copyTo"),
-		disconnect:          q.Get("disconnect") == "true",
+		disconnect:          disconnectOption(scheme, q.Get("disconnect")),
 		peek:                q.Get("peek") != "false",        // default: true
 		closeFolder:         q.Get("closeFolder") != "false", // default: true
 		useIdle:             q.Get("idle") == "true",
@@ -226,6 +228,16 @@ func (c *MailComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 // ---------------------------------------------------------------------------
 // URI helpers
 // ---------------------------------------------------------------------------
+
+// disconnectOption returns whether the connection is closed after each poll. A
+// POP3 session works on the messages present when it was opened (RFC 1939) and
+// locks the mailbox: kept open, it would never see a new message.
+func disconnectOption(scheme, value string) bool {
+	if scheme == ProtocolPOP3 || scheme == ProtocolPOP3S {
+		return value != "false"
+	}
+	return value == "true"
+}
 
 func getDefaultPort(scheme string) string {
 	switch scheme {

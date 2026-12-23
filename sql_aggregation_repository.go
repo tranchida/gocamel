@@ -1,11 +1,14 @@
 package gocamel
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -39,6 +42,88 @@ type ExchangeData struct {
 	Properties map[string]any `json:"properties"`
 	Created    time.Time      `json:"created"`
 	Modified   time.Time      `json:"modified"`
+	// Binary lists the values that were a []byte, which JSON can only store as
+	// a base64 string: "body", "header:<name>" or "property:<name>". Rows
+	// written before this field existed do not have it.
+	Binary []string `json:"binary,omitempty"`
+}
+
+const (
+	binaryBody           = "body"
+	binaryHeaderPrefix   = "header:"
+	binaryPropertyPrefix = "property:"
+)
+
+// markBinary records which values are a []byte.
+func (d *ExchangeData) markBinary() {
+	d.Binary = nil
+	if b, ok := d.Body.([]byte); ok && b != nil {
+		d.Binary = append(d.Binary, binaryBody)
+	}
+	for name, value := range d.Headers {
+		if b, ok := value.([]byte); ok && b != nil {
+			d.Binary = append(d.Binary, binaryHeaderPrefix+name)
+		}
+	}
+	for name, value := range d.Properties {
+		if b, ok := value.([]byte); ok && b != nil {
+			d.Binary = append(d.Binary, binaryPropertyPrefix+name)
+		}
+	}
+}
+
+// decodeExchangeData parses a stored row and restores what plain JSON loses:
+// the []byte values and the integers a float64 cannot represent.
+func decodeExchangeData(raw []byte) (*ExchangeData, error) {
+	var data ExchangeData
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&data); err != nil {
+		return nil, err
+	}
+	var err error
+	if data.Body, err = exactJSONNumbers(data.Body); err != nil {
+		return nil, err
+	}
+	for _, values := range []map[string]any{data.Headers, data.Properties} {
+		if _, err := exactJSONNumbers(values); err != nil {
+			return nil, err
+		}
+	}
+
+	decode := func(what string, value any) (any, error) {
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("binary %s is stored as %T", what, value)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(text)
+		if err != nil {
+			return nil, fmt.Errorf("binary %s: %w", what, err)
+		}
+		return decoded, nil
+	}
+	for _, entry := range data.Binary {
+		if entry == binaryBody {
+			if data.Body, err = decode(entry, data.Body); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		values := data.Headers
+		name, ok := strings.CutPrefix(entry, binaryHeaderPrefix)
+		if !ok {
+			if name, ok = strings.CutPrefix(entry, binaryPropertyPrefix); !ok {
+				return nil, fmt.Errorf("unknown binary value %q", entry)
+			}
+			values = data.Properties
+		}
+		value, err := decode(entry, values[name])
+		if err != nil {
+			return nil, err
+		}
+		values[name] = value
+	}
+	return &data, nil
 }
 
 // NewSQLAggregationRepository creates a new SQLAggregationRepository instance.
@@ -90,6 +175,7 @@ func (r *SQLAggregationRepository) Add(ctx context.Context, key string, exchange
 		Created:    exchange.Created,
 		Modified:   exchange.Modified,
 	}
+	data.markBinary()
 	jsonData, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("failed to marshal exchange data: %w", err)
@@ -138,8 +224,8 @@ func (r *SQLAggregationRepository) Get(ctx context.Context, key string) (*Exchan
 		return nil, fmt.Errorf("failed to fetch exchange data: %w", err)
 	}
 
-	var data ExchangeData
-	if err := json.Unmarshal([]byte(jsonData), &data); err != nil {
+	data, err := decodeExchangeData([]byte(jsonData))
+	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal exchange data: %w", err)
 	}
 

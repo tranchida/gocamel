@@ -127,16 +127,18 @@ extract parts of the filename, path, size, etc.
 | `>=`     | Greater or equal | `${header.count} >= 10`  |
 | `<`      | Less than        | `${header.count} < 100`  |
 | `<=`     | Less or equal    | `${header.count} <= 100` |
-| `&&`     | Logical AND      | `a > 5 && b == 'x'`      |
-| `||`     | Logical OR       | `a > 5 || b == 'y'`      |
-| `!`      | Logical NOT      | `${!header.disabled}`    |
+| `&&`, `and` | Logical AND   | `a > 5 && b == 'x'`      |
+| `||`, `or`  | Logical OR    | `a > 5 || b == 'y'`      |
+| `!`, `not`  | Logical NOT   | `${!header.disabled}`    |
 
 In predicates (Filter, Choice `When`, Validate), operators can sit inside a placeholder (`${header.count > 10}`) or,
-as in Apache Camel, between placeholders (`${header.count} > 10`, `${header.a} == ${header.b}`). Both forms compare
+as in Apache Camel, between placeholders (`${header.count} > 10`, `${header.a} == ${header.b}`, `not ${header.a}`, `${header.a} and ${header.b}`). Both forms compare
 typed values. A placeholder inside a quoted literal (`${header.a} == '${header.b}'`) is rejected at build time:
 compare the placeholders directly.
 
 Simple Language uses a recursive-descent parser with a quote-aware `${...}` scanner. Comparisons use exact numeric/type semantics (no string-to-float type juggling on `==`/`!=`), and `file:size` / `file:length` preserve `int64` precision.
+
+A `[]byte` value is rendered and compared as text, and a number decoded from JSON without scientific notation: `12345678`, not `1.2345678e+07`. JSON integers beyond 2^53 are decoded as `json.Number`, so that long identifiers keep their exact value.
 
 ## Null-safe Navigation
 

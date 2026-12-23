@@ -178,7 +178,7 @@ func evaluateBase64Function(command, target string, exchange *Exchange) (interfa
 	case string:
 		data = []byte(v)
 	default:
-		data = []byte(fmt.Sprintf("%v", v))
+		data = []byte(FormatValue(v))
 	}
 
 	switch command {

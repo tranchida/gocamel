@@ -3,6 +3,7 @@ package gocamel
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,7 +116,7 @@ func (env *xpEnv) variable(name string) (any, error) {
 	case float32:
 		return float64(t), nil
 	default:
-		return fmt.Sprintf("%v", t), nil
+		return FormatValue(t), nil
 	}
 }
 
@@ -193,21 +194,68 @@ func xpCompare(op string, l, r any) bool {
 	rn, rIsSet := r.(xpNodeSet)
 	switch {
 	case lIsSet && rIsSet:
-		for _, a := range ln {
-			as := a.stringValue()
-			for _, b := range rn {
-				if xpCompareAtomic(op, as, b.stringValue()) {
-					return true
-				}
-			}
-		}
-		return false
+		return xpCompareSets(op, ln, rn)
 	case lIsSet:
 		return xpCompareSetWith(op, ln, r, false)
 	case rIsSet:
 		return xpCompareSetWith(op, rn, l, true)
 	}
 	return xpCompareAtomic(op, l, r)
+}
+
+// xpCompareSets reports whether a node of l and a node of r satisfy op. It is
+// linear in the size of the sets: comparing every pair would let a small
+// document ("//a = //b" on a few hundred KB) keep a CPU busy for seconds.
+func xpCompareSets(op string, l, r xpNodeSet) bool {
+	if len(l) == 0 || len(r) == 0 {
+		return false
+	}
+	switch op {
+	case "=":
+		values := make(map[string]struct{}, len(l))
+		for _, n := range l {
+			values[n.stringValue()] = struct{}{}
+		}
+		for _, n := range r {
+			if _, ok := values[n.stringValue()]; ok {
+				return true
+			}
+		}
+		return false
+	case "!=":
+		// Two nodes differ unless all the values of both sets are the same.
+		first := l[0].stringValue()
+		differs := func(n *xmlNode) bool { return n.stringValue() != first }
+		return slices.ContainsFunc(l, differs) || slices.ContainsFunc(r, differs)
+	}
+	lmin, lmax, lok := xpNumberBounds(l)
+	rmin, rmax, rok := xpNumberBounds(r)
+	if !lok || !rok {
+		return false
+	}
+	switch op {
+	case "<", "<=":
+		return xpCompareAtomic(op, lmin, rmax)
+	default: // ">", ">="
+		return xpCompareAtomic(op, lmax, rmin)
+	}
+}
+
+// xpNumberBounds returns the smallest and largest numeric values of the set,
+// ignoring the nodes that are not numbers (NaN never compares true).
+func xpNumberBounds(set xpNodeSet) (lowest, highest float64, ok bool) {
+	for _, n := range set {
+		f := xpStringToNumber(n.stringValue())
+		if math.IsNaN(f) {
+			continue
+		}
+		if !ok {
+			lowest, highest, ok = f, f, true
+			continue
+		}
+		lowest, highest = min(lowest, f), max(highest, f)
+	}
+	return lowest, highest, ok
 }
 
 func xpCompareSetWith(op string, set xpNodeSet, other any, swapped bool) bool {

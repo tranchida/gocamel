@@ -79,6 +79,7 @@ type xsdElement struct {
 	nillable   bool
 	abstract   bool
 	fixed      *string
+	defaultVal *string // value of an empty element
 	substGroup *xsdQName
 }
 
@@ -98,7 +99,11 @@ type xsdComplexType struct {
 	anyAttribute *xsdWildcard
 	anyType      bool // xs:anyType: anything goes
 	abstract     bool
-	compiling    bool
+
+	// Compilation state. References from elements only need the pointer, so a
+	// type may refer to itself; a derived type needs its base to be done.
+	fill  func() error // compiles the type; nil once started
+	ready bool
 }
 
 // XSDSchema is a compiled XML Schema. It is immutable and safe for
@@ -117,6 +122,7 @@ type XSDSchema struct {
 	attrGroups  map[xsdQName]*xsdAttrGroup
 	attributes  map[xsdQName]*xsdAttribute
 	inProgress  map[string]bool
+	pending     []*xsdComplexType // referenced types still to compile
 }
 
 type xsdAttrGroup struct {
@@ -160,7 +166,7 @@ func LoadXSDSchema(file string) (*XSDSchema, error) {
 	if err != nil {
 		return nil, fmt.Errorf("xsd: failed to read schema %s: %w", file, err)
 	}
-	return compileXSD(data, file, func(location, from string) ([]byte, string, error) {
+	return compileXSD(data, filepath.Clean(file), func(location, from string) ([]byte, string, error) {
 		if err := checkXSDLocation(location); err != nil {
 			return nil, "", err
 		}
@@ -183,7 +189,7 @@ func LoadXSDSchemaFS(fsys fs.FS, name string) (*XSDSchema, error) {
 	if err != nil {
 		return nil, fmt.Errorf("xsd: failed to read schema %s: %w", name, err)
 	}
-	return compileXSD(data, name, func(location, from string) ([]byte, string, error) {
+	return compileXSD(data, path.Clean(name), func(location, from string) ([]byte, string, error) {
 		if err := checkXSDLocation(location); err != nil {
 			return nil, "", err
 		}
@@ -233,7 +239,7 @@ func compileXSD(data []byte, location string, load xsdLoader) (*XSDSchema, error
 			case "simpleType":
 				_, err = s.simpleTypeByName(name)
 			case "complexType":
-				_, err = s.complexTypeByName(name)
+				s.complexTypeRef(name) // compiled below
 			case "group":
 				_, err = s.groupByName(name)
 			case "attributeGroup":
@@ -248,6 +254,12 @@ func compileXSD(data []byte, location string, load xsdLoader) (*XSDSchema, error
 			}
 		}
 	}
+	// Compiling a type may reference new ones, which extends the list.
+	for i := 0; i < len(s.pending); i++ {
+		if err := s.compileComplexType(s.pending[i]); err != nil {
+			return nil, fmt.Errorf("xsd: %w", err)
+		}
+	}
 	for _, el := range s.elements {
 		if el.substGroup != nil {
 			head, ok := s.elements[*el.substGroup]
@@ -259,6 +271,7 @@ func compileXSD(data []byte, location string, load xsdLoader) (*XSDSchema, error
 	}
 	s.raw = nil
 	s.inProgress = nil
+	s.pending = nil
 	return s, nil
 }
 
@@ -266,12 +279,6 @@ func compileXSD(data []byte, location string, load xsdLoader) (*XSDSchema, error
 // documents it includes or imports. chameleonNS, when set, is the target
 // namespace adopted by an included schema without targetNamespace.
 func (s *XSDSchema) collect(data []byte, location string, chameleonNS *string, load xsdLoader, visited map[string]bool) error {
-	if location != "" {
-		if visited[location] {
-			return nil
-		}
-		visited[location] = true
-	}
 	doc, err := parseXMLDocument(data)
 	if err != nil {
 		return fmt.Errorf("xsd: %s: %w", xsdLocName(location), err)
@@ -288,6 +295,16 @@ func (s *XSDSchema) collect(data []byte, location string, chameleonNS *string, l
 	}
 	if chameleonNS != nil && d.targetNS == "" {
 		d.targetNS = *chameleonNS
+		adoptXSDNamespace(root, d.targetNS)
+	}
+	// A document without targetNamespace may be included by schemas of several
+	// namespaces: it defines different components for each of them.
+	if location != "" {
+		key := location + "\x00" + d.targetNS
+		if visited[key] {
+			return nil
+		}
+		visited[key] = true
 	}
 	for _, c := range root.elementChildren() {
 		if c.space != xsdNamespaceURI {
@@ -330,6 +347,31 @@ func (s *XSDSchema) collect(data []byte, location string, chameleonNS *string, l
 	return nil
 }
 
+// adoptXSDNamespace makes the unqualified references of an included schema
+// without targetNamespace ("chameleon" include) resolve to the namespace of
+// the including schema, as its components do.
+func adoptXSDNamespace(root *xmlNode, namespace string) {
+	if namespace == "" {
+		return
+	}
+	if uri, _ := root.lookupNamespace(""); uri == "" {
+		if root.nsDecls == nil {
+			root.nsDecls = map[string]string{}
+		}
+		root.nsDecls[""] = namespace
+	}
+	var walk func(n *xmlNode)
+	walk = func(n *xmlNode) {
+		for _, c := range n.elementChildren() {
+			if uri, declared := c.nsDecls[""]; declared && uri == "" {
+				c.nsDecls[""] = namespace
+			}
+			walk(c)
+		}
+	}
+	walk(root)
+}
+
 func xsdLocName(location string) string {
 	if location == "" {
 		return "schema"
@@ -344,6 +386,13 @@ func xsdAttr(n *xmlNode, name string) string {
 		}
 	}
 	return ""
+}
+
+// xsdBoolAttr reads an xs:boolean attribute, whose true values are "true" and
+// "1".
+func xsdBoolAttr(n *xmlNode, name string) bool {
+	v := strings.TrimSpace(xsdAttr(n, name))
+	return v == "true" || v == "1"
 }
 
 func xsdHasAttr(n *xmlNode, name string) (string, bool) {
@@ -432,9 +481,8 @@ func (s *XSDSchema) typeByName(q xsdQName) (*xsdSimpleType, *xsdComplexType, err
 		st, err := s.simpleTypeByName(q)
 		return st, nil, err
 	}
-	if _, ok := s.raw["complexType"][q]; ok {
-		ct, err := s.complexTypeByName(q)
-		return nil, ct, err
+	if ct := s.complexTypeRef(q); ct != nil {
+		return nil, ct, nil
 	}
 	return nil, nil, fmt.Errorf("unknown type %s", q)
 }
@@ -636,19 +684,52 @@ func compileXSDFacets(st *xsdSimpleType, nodes []*xmlNode) error {
 	return nil
 }
 
-func (s *XSDSchema) complexTypeByName(q xsdQName) (*xsdComplexType, error) {
+// complexTypeRef returns a global complex type, or nil if it is not declared.
+// The type may not be compiled yet: it is queued, so that the content of a type
+// can refer to the type itself, directly or through others.
+func (s *XSDSchema) complexTypeRef(q xsdQName) *xsdComplexType {
 	if ct, ok := s.complex[q]; ok {
-		return ct, nil // may still be compiling: recursive content references are fine
+		return ct
 	}
-	raw := s.raw["complexType"][q]
-	ct := &xsdComplexType{name: q.local, compiling: true}
+	raw, ok := s.raw["complexType"][q]
+	if !ok {
+		return nil
+	}
+	ct := s.queueComplexType(q.local, raw.node, raw.doc, "complexType "+q.String())
 	s.complex[q] = ct
-	if err := s.fillComplexType(ct, raw.node, raw.doc); err != nil {
-		delete(s.complex, q)
-		return nil, fmt.Errorf("complexType %s: %w", q, err)
+	return ct
+}
+
+// queueComplexType declares a type whose definition is compiled later.
+func (s *XSDSchema) queueComplexType(name string, n *xmlNode, d *xsdDoc, label string) *xsdComplexType {
+	ct := &xsdComplexType{name: name}
+	ct.fill = func() error {
+		if err := s.fillComplexType(ct, n, d); err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		return nil
 	}
-	ct.compiling = false
-	return ct, nil
+	s.pending = append(s.pending, ct)
+	return ct
+}
+
+// compileComplexType compiles a queued type. Only a derivation compiles another
+// type (its base) while doing so, therefore finding a type that is started but
+// not ready means that it derives from itself.
+func (s *XSDSchema) compileComplexType(ct *xsdComplexType) error {
+	if ct.ready || ct.anyType {
+		return nil
+	}
+	if ct.fill == nil {
+		return fmt.Errorf("circular derivation from %s", ct.name)
+	}
+	fill := ct.fill
+	ct.fill = nil
+	if err := fill(); err != nil {
+		return err
+	}
+	ct.ready = true
+	return nil
 }
 
 // baseComplexType resolves the base of a complexContent derivation, which
@@ -662,15 +743,17 @@ func (s *XSDSchema) baseComplexType(n *xmlNode) (*xsdSimpleType, *xsdComplexType
 	if err != nil {
 		return nil, nil, err
 	}
-	if ct != nil && ct.compiling {
-		return nil, nil, fmt.Errorf("circular derivation from %s", q)
+	if ct != nil {
+		if err := s.compileComplexType(ct); err != nil {
+			return nil, nil, err
+		}
 	}
 	return st, ct, nil
 }
 
 func (s *XSDSchema) fillComplexType(ct *xsdComplexType, n *xmlNode, d *xsdDoc) error {
-	ct.mixed = xsdAttr(n, "mixed") == "true"
-	ct.abstract = xsdAttr(n, "abstract") == "true"
+	ct.mixed = xsdBoolAttr(n, "mixed")
+	ct.abstract = xsdBoolAttr(n, "abstract")
 	kids := xsdXSChildren(n)
 	if len(kids) > 0 && (kids[0].local == "simpleContent" || kids[0].local == "complexContent") {
 		derivs := xsdXSChildren(kids[0])
@@ -685,8 +768,8 @@ func (s *XSDSchema) fillComplexType(ct *xsdComplexType, n *xmlNode, d *xsdDoc) e
 		if kids[0].local == "simpleContent" {
 			return s.fillSimpleContent(ct, der, baseSimple, baseComplex, d)
 		}
-		if m, ok := xsdHasAttr(kids[0], "mixed"); ok {
-			ct.mixed = m == "true"
+		if _, ok := xsdHasAttr(kids[0], "mixed"); ok {
+			ct.mixed = xsdBoolAttr(kids[0], "mixed")
 		}
 		if baseComplex == nil {
 			return fmt.Errorf("complexContent base must be a complex type (line %d)", der.line)
@@ -1152,8 +1235,8 @@ func (s *XSDSchema) compileLocalElement(n *xmlNode, d *xsdDoc) (*xsdElement, err
 }
 
 func (s *XSDSchema) fillElement(el *xsdElement, n *xmlNode, d *xsdDoc) error {
-	el.nillable = xsdAttr(n, "nillable") == "true"
-	el.abstract = xsdAttr(n, "abstract") == "true"
+	el.nillable = xsdBoolAttr(n, "nillable")
+	el.abstract = xsdBoolAttr(n, "abstract")
 	if t := xsdAttr(n, "type"); t != "" {
 		q, err := xsdResolveQName(n, t)
 		if err != nil {
@@ -1174,12 +1257,7 @@ func (s *XSDSchema) fillElement(el *xsdElement, n *xmlNode, d *xsdDoc) error {
 				}
 				el.simple = st
 			case "complexType":
-				ct := &xsdComplexType{compiling: true}
-				if err := s.fillComplexType(ct, c, d); err != nil {
-					return err
-				}
-				ct.compiling = false
-				el.complex = ct
+				el.complex = s.queueComplexType("", c, d, "element "+el.name.String())
 			}
 		}
 		if el.simple == nil && el.complex == nil && el.substGroup != nil {
@@ -1193,6 +1271,12 @@ func (s *XSDSchema) fillElement(el *xsdElement, n *xmlNode, d *xsdDoc) error {
 	}
 	if f, ok := xsdHasAttr(n, "fixed"); ok {
 		el.fixed = &f
+	}
+	if v, ok := xsdHasAttr(n, "default"); ok {
+		if el.fixed != nil {
+			return fmt.Errorf("default and fixed cannot be used together (line %d)", n.line)
+		}
+		el.defaultVal = &v
 	}
 	return nil
 }

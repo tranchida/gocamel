@@ -135,6 +135,38 @@ func (e *NATSEndpoint) acquireConn(ctx context.Context) (*nats.Conn, error) {
 	return newConn, nil
 }
 
+// liveConn returns the endpoint's shared connection, replacing it when it is
+// closed: the client library gives up reconnecting after an outage of about
+// two minutes. The connection is established outside the endpoint lock so that
+// a slow broker does not block the other users or Stop.
+func (e *NATSEndpoint) liveConn(ctx context.Context) (*nats.Conn, error) {
+	e.mu.Lock()
+	conn := e.conn
+	e.mu.Unlock()
+	if conn != nil && !conn.IsClosed() {
+		return conn, nil
+	}
+
+	newConn, err := connectNATS(ctx, e.servers)
+	if err != nil {
+		return nil, fmt.Errorf("nats reconnect failed: %w", err)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.connUsers == 0 {
+		newConn.Close()
+		return nil, errors.New("nats endpoint has no active users")
+	}
+	if e.conn != nil && e.conn != conn && !e.conn.IsClosed() {
+		// Another user reconnected concurrently: share its connection.
+		newConn.Close()
+		return e.conn, nil
+	}
+	e.conn = newConn
+	return newConn, nil
+}
+
 // contextDialer bridges nats.CustomDialer to net.Dialer.DialContext and tracks
 // dialed sockets so an in-progress NATS handshake can be aborted if ctx ends.
 // Once initial connect succeeds, complete() detaches ctx and clears conns so
@@ -520,14 +552,6 @@ func (p *NATSProducer) Send(exchange *gocamel.Exchange) error {
 		return fmt.Errorf("nats producer is not started or connected")
 	}
 
-	p.endpoint.mu.Lock()
-	conn := p.endpoint.conn
-	p.endpoint.mu.Unlock()
-
-	if conn == nil {
-		return fmt.Errorf("nats producer is not started or connected")
-	}
-
 	// Determine NATS subject. The CamelNATSSubject header replaces the
 	// configured subject wholesale, so it is honoured only when the endpoint
 	// opts in with allowHeaderOverride=true. Enable it only where headers
@@ -550,20 +574,16 @@ func (p *NATSProducer) Send(exchange *gocamel.Exchange) error {
 		return fmt.Errorf("nats: subject is required to publish a message")
 	}
 
-	body := exchange.In.GetBody()
-	var payload []byte
-	switch b := body.(type) {
-	case []byte:
-		payload = b
-	case string:
-		payload = []byte(b)
-	case nil:
-		payload = []byte{}
-	default:
-		payload = []byte(fmt.Sprintf("%v", b))
+	payload, err := gocamel.PayloadBytes(exchange.In.GetBody())
+	if err != nil {
+		return fmt.Errorf("nats: %w", err)
+	}
+	conn, err := p.endpoint.liveConn(exchange.Context)
+	if err != nil {
+		return fmt.Errorf("nats producer: %w", err)
 	}
 
-	err := conn.Publish(subject, payload)
+	err = conn.Publish(subject, payload)
 	if err != nil {
 		return fmt.Errorf("nats publish error on subject %q: %w", subject, err)
 	}
@@ -764,7 +784,7 @@ func (c *NATSConsumer) resubscribe(ctx context.Context) error {
 		return nil
 	}
 
-	conn, err := c.liveConn(ctx)
+	conn, err := c.endpoint.liveConn(ctx)
 	if err != nil {
 		return err
 	}
@@ -777,38 +797,6 @@ func (c *NATSConsumer) resubscribe(ctx context.Context) error {
 	c.sub = sub
 	c.subLock.Unlock()
 	return nil
-}
-
-// liveConn returns the endpoint's shared connection, replacing it when it is
-// closed. The connection is established outside the endpoint lock so that a
-// slow broker does not block the producer or Stop.
-func (c *NATSConsumer) liveConn(ctx context.Context) (*nats.Conn, error) {
-	e := c.endpoint
-	e.mu.Lock()
-	conn := e.conn
-	e.mu.Unlock()
-	if conn != nil && !conn.IsClosed() {
-		return conn, nil
-	}
-
-	newConn, err := connectNATS(ctx, e.servers)
-	if err != nil {
-		return nil, fmt.Errorf("nats consumer reconnect failed: %w", err)
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.connUsers == 0 {
-		newConn.Close()
-		return nil, errors.New("nats endpoint has no active users")
-	}
-	if e.conn != nil && e.conn != conn && !e.conn.IsClosed() {
-		// The producer reconnected concurrently: share its connection.
-		newConn.Close()
-		return e.conn, nil
-	}
-	e.conn = newConn
-	return newConn, nil
 }
 
 // retryDelay returns the exponential backoff before the given retry attempt.

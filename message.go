@@ -1,6 +1,7 @@
 package gocamel
 
 import (
+	"encoding/json"
 	"maps"
 	"math"
 )
@@ -52,6 +53,15 @@ func valueAsInt(value any) (int, bool) {
 			return 0, false
 		}
 		return int(v), true
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return valueAsInt(i)
+		}
+		f, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return valueAsInt(f)
 	default:
 		return 0, false
 	}
@@ -90,6 +100,9 @@ func valueAsInt64(value any) (int64, bool) {
 			return 0, false
 		}
 		return int64(v), true
+	case json.Number:
+		i, err := v.Int64()
+		return i, err == nil
 	default:
 		return 0, false
 	}

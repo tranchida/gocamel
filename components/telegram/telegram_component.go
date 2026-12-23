@@ -329,7 +329,10 @@ func (p *TelegramProducer) Send(exchange *gocamel.Exchange) error {
 		return err
 	}
 
-	text := messageText(exchange.GetIn().GetBody())
+	text, err := messageText(exchange.GetIn().GetBody())
+	if err != nil {
+		return err
+	}
 
 	bot, err := p.getBot(ctx)
 	if err != nil {
@@ -383,17 +386,12 @@ func (p *TelegramProducer) resolveChatID(exchange *gocamel.Exchange) (int64, err
 }
 
 // messageText renders a message body as the text of a Telegram message.
-func messageText(body any) string {
-	switch v := body.(type) {
-	case string:
-		return v
-	case []byte:
-		return string(v)
-	case nil:
-		return ""
-	default:
-		return fmt.Sprintf("%v", v)
+func messageText(body any) (string, error) {
+	data, err := gocamel.PayloadBytes(body)
+	if err != nil {
+		return "", fmt.Errorf("telegram: %w", err)
 	}
+	return string(data), nil
 }
 
 // TelegramConsumer represents a Telegram consumer

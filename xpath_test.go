@@ -3,10 +3,12 @@ package gocamel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -445,4 +447,66 @@ func TestXPathRouteBuildErrors(t *testing.T) {
 
 	_, err = ctx.CreateRouteBuilder().From("direct:d").Validate(XPath("/a[")).Build()
 	assert.Error(t, err)
+}
+
+func TestXPath_NodeSetComparisons(t *testing.T) {
+	doc := `<r><a>1</a><a>5</a><a>x</a><b>5</b><b>9</b><c>5</c><c>5</c><t>x</t><e/></r>`
+	for expr, want := range map[string]bool{
+		"/r/a = /r/b":     true,
+		"/r/a = /r/e":     false,
+		"/r/a != /r/b":    true,
+		"/r/c != /r/c":    false,
+		"/r/c != /r/a":    true,
+		"/r/a[1] = /r/b":  false,
+		"/r/a < /r/b":     true,
+		"/r/a > /r/b":     false,
+		"/r/a >= /r/b":    true,
+		"/r/b <= /r/a":    true,
+		"/r/b < /r/a":     false,
+		"/r/t < /r/b":     false,
+		"/r/t >= /r/t":    false,
+		"/r/none = /r/a":  false,
+		"/r/none != /r/a": false,
+		"/r/a < /r/none":  false,
+	} {
+		x, err := CompileXPath(expr)
+		require.NoError(t, err, expr)
+		got, err := x.Evaluate(exchangeWithBody(doc))
+		require.NoError(t, err, expr)
+		assert.Equal(t, want, got, expr)
+	}
+}
+
+func TestXPath_NodeSetComparisonIsNotQuadratic(t *testing.T) {
+	const n = 40_000
+	var sb strings.Builder
+	sb.WriteString("<r>")
+	for i := range n {
+		fmt.Fprintf(&sb, "<a>%d</a><b>-%d</b>", i, i+1)
+	}
+	sb.WriteString("</r>")
+	doc := sb.String()
+	for _, expr := range []string{"//a = //b", "//a < //b"} {
+		x, err := CompileXPath(expr)
+		require.NoError(t, err)
+		start := time.Now()
+		got, err := x.Evaluate(exchangeWithBody(doc))
+		require.NoError(t, err)
+		assert.Equal(t, false, got, expr)
+		assert.Less(t, time.Since(start), 10*time.Second, expr)
+	}
+}
+
+func TestXMLDocument_ManyCDATASections(t *testing.T) {
+	const n = 200_000
+	doc := "<r>a" + strings.Repeat("<![CDATA[0123456789]]>", n) + "<!--c-->tail</r>"
+	start := time.Now()
+	root, err := parseXMLDocument([]byte(doc))
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 10*time.Second)
+
+	children := root.documentElement().children
+	require.Len(t, children, 3)
+	assert.Len(t, children[0].data, 1+10*n)
+	assert.Equal(t, "tail", children[2].data)
 }

@@ -394,3 +394,32 @@ func TestCircuitBreaker_OpenTimeoutValidationAndClearsOutAndGenerationABA(t *tes
 		wg.Wait()
 	})
 }
+
+func TestCircuitBreaker_HalfOpenProbeEndingWithStopCloses(t *testing.T) {
+	fail := true
+	cb := NewCircuitBreaker()
+	cb.SetFailureThreshold(1)
+	cb.SetSuccessThreshold(1)
+	cb.SetOpenTimeout(10 * time.Millisecond)
+	cb.SetProcessor(ProcessorFunc(func(*Exchange) error {
+		if fail {
+			return errors.New("down")
+		}
+		return ErrStopRouting
+	}))
+
+	currentState := func() CircuitBreakerState {
+		cb.mu.RLock()
+		defer cb.mu.RUnlock()
+		return cb.state
+	}
+
+	require.Error(t, cb.Process(NewExchange(context.Background())))
+	require.Equal(t, StateOpen, currentState())
+
+	fail = false
+	require.Eventually(t, func() bool {
+		return errors.Is(cb.Process(NewExchange(context.Background())), ErrStopRouting)
+	}, 2*time.Second, 5*time.Millisecond)
+	assert.Equal(t, StateClosed, currentState())
+}

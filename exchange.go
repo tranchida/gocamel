@@ -405,6 +405,8 @@ var branchScopedProperties = []string{
 	CamelMulticastIndex, CamelMulticastSize, CamelMulticastComplete,
 	CamelRecipientListIndex, CamelRecipientListSize, CamelRecipientListComplete,
 	CamelRoutingSlipIndex, CamelRoutingSlipSize, CamelRoutingSlipComplete,
+	// A Stop inside a branch ends that branch only.
+	CamelRouteStop,
 }
 
 // publishAggregatedResult copies the aggregated In/Out messages and properties

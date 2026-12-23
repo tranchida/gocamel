@@ -440,7 +440,7 @@ func TestSFTPConsumer_SerializedLifecycleAtomicMarkerLockNoPosixClobberAndRecurs
 			processedMu.Lock()
 			seen[name]++
 			processedMu.Unlock()
-			if name == "b.txt" {
+			if name == "sub/b.txt" {
 				return errors.New("boom")
 			}
 			return nil
@@ -450,7 +450,7 @@ func TestSFTPConsumer_SerializedLifecycleAtomicMarkerLockNoPosixClobberAndRecurs
 		t.Cleanup(func() { _ = consumer.Stop() })
 
 		require.Eventually(t, func() bool {
-			return srv.exists("/in/.done/a.txt") && srv.exists("/in/.error/b.txt")
+			return srv.exists("/in/.done/a.txt") && srv.exists("/in/.error/sub/b.txt")
 		}, 3*time.Second, 20*time.Millisecond)
 		require.Eventually(t, func() bool {
 			return len(srv.listedDirs()) >= 4
@@ -458,11 +458,7 @@ func TestSFTPConsumer_SerializedLifecycleAtomicMarkerLockNoPosixClobberAndRecurs
 		require.NoError(t, consumer.Stop())
 
 		processedMu.Lock()
-		assert.Equal(t, 1, seen["a.txt"])
-		assert.Equal(t, 1, seen["b.txt"])
-		assert.Zero(t, seen["already.txt"])
-		assert.Zero(t, seen["older.txt"])
-		assert.Zero(t, seen["failed.txt"])
+		assert.Equal(t, map[string]int{"a.txt": 1, "sub/b.txt": 1}, seen)
 		processedMu.Unlock()
 
 		for _, listed := range srv.listedDirs() {

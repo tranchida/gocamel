@@ -9,12 +9,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
 	"mime/quotedprintable"
 	"net"
 	netmail "net/mail"
 	"net/smtp"
 	"net/textproto"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,7 +81,10 @@ func (p *MailProducer) Send(exchange *gocamel.Exchange) error {
 	}
 
 	// Message body
-	body := extractBody(exchange)
+	body, err := gocamel.PayloadBytes(exchange.GetIn().GetBody())
+	if err != nil {
+		return fmt.Errorf("mail: %w", err)
+	}
 
 	// Build MIME message
 	message, err := p.buildMessage(from, to, cc, subject, contentType, body, exchange)
@@ -102,10 +107,10 @@ func (p *MailProducer) buildMessage(from, to, cc, subject, contentType string, b
 	// Headers are written verbatim into the message text, so any CR or LF in a
 	// header value would let an attacker inject arbitrary SMTP headers. Strip
 	// them before writing (SECURITY).
-	from = sanitizeHeaderValue(from)
-	to = sanitizeHeaderValue(to)
-	cc = sanitizeHeaderValue(cc)
-	subject = sanitizeHeaderValue(subject)
+	from = formatAddresses(sanitizeHeaderValue(from))
+	to = formatAddresses(sanitizeHeaderValue(to))
+	cc = formatAddresses(sanitizeHeaderValue(cc))
+	subject = encodeHeaderText(sanitizeHeaderValue(subject))
 	contentType = sanitizeHeaderValue(contentType)
 
 	// Required headers
@@ -124,7 +129,10 @@ func (p *MailProducer) buildMessage(from, to, cc, subject, contentType string, b
 	formattedContentType := formatContentTypeHeader(contentType)
 
 	// Handle attachments
-	attachments := extractAttachments(exchange)
+	attachments, err := extractAttachments(exchange)
+	if err != nil {
+		return nil, err
+	}
 
 	if len(attachments) > 0 {
 		// Multipart with attachments
@@ -145,7 +153,8 @@ func (p *MailProducer) buildMessage(from, to, cc, subject, contentType string, b
 		buf.WriteString("\r\n")
 
 		// Attachments
-		for name, data := range attachments {
+		for _, name := range slices.Sorted(maps.Keys(attachments)) {
+			data := attachments[name]
 			safeName := sanitizeAttachmentFilename(name)
 			if safeName == "" {
 				safeName = "attachment.bin"
@@ -504,6 +513,31 @@ func sanitizeHeaderValue(v string) string {
 	}, v)
 }
 
+// encodeHeaderText encodes a header value that is not plain ASCII (RFC 2047),
+// one encoded word per line: raw UTF-8 in a header is rejected or garbled by
+// servers and clients without SMTPUTF8.
+func encodeHeaderText(v string) string {
+	return strings.ReplaceAll(mime.QEncoding.Encode("utf-8", v), "?= =?", "?=\r\n =?")
+}
+
+// formatAddresses formats an address list for a message header, with encoded
+// display names and one address per line. A value that is not an address list
+// is returned unchanged.
+func formatAddresses(v string) string {
+	list, err := netmail.ParseAddressList(v)
+	if err != nil {
+		return v
+	}
+	formatted := make([]string, len(list))
+	for i, addr := range list {
+		formatted[i] = strings.ReplaceAll(addr.String(), "?= =?", "?=\r\n =?")
+		if addr.Name == "" {
+			formatted[i] = strings.TrimSuffix(strings.TrimPrefix(formatted[i], "<"), ">")
+		}
+	}
+	return strings.Join(formatted, ",\r\n ")
+}
+
 func formatContentTypeHeader(contentType string) string {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err == nil && mediaType != "" {
@@ -575,36 +609,21 @@ func parseAddresses(s string) []string {
 	return addrs
 }
 
-func extractBody(exchange *gocamel.Exchange) []byte {
-	switch v := exchange.GetIn().GetBody().(type) {
-	case []byte:
-		return v
-	case string:
-		return []byte(v)
-	default:
-		if v != nil {
-			return []byte(fmt.Sprintf("%v", v))
-		}
-		return nil
-	}
-}
-
-func extractAttachments(exchange *gocamel.Exchange) map[string][]byte {
+func extractAttachments(exchange *gocamel.Exchange) (map[string][]byte, error) {
 	attachments := make(map[string][]byte)
 
 	for key, value := range exchange.GetIn().GetHeaders() {
 		if strings.HasPrefix(key, MailAttachmentPrefix+"_") {
 			name := strings.TrimPrefix(key, MailAttachmentPrefix+"_")
-			switch data := value.(type) {
-			case []byte:
-				attachments[name] = data
-			case string:
-				attachments[name] = []byte(data)
+			data, err := gocamel.PayloadBytes(value)
+			if err != nil {
+				return nil, fmt.Errorf("attachment %q: %w", name, err)
 			}
+			attachments[name] = data
 		}
 	}
 
-	return attachments
+	return attachments, nil
 }
 
 func randomHex(nBytes int) string {

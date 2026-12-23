@@ -93,8 +93,16 @@ func (v *xsdValidator) report(n *xmlNode, path, format string, args ...any) {
 	if v.full() {
 		return
 	}
-	v.issues = append(v.issues, XSDValidationIssue{Line: n.line, Path: path, Message: fmt.Sprintf(format, args...)})
+	message := fmt.Sprintf(format, args...)
+	if len(message) > maxXSDIssueLength {
+		// Messages quote the offending value, which may be megabytes long.
+		message = strings.ToValidUTF8(message[:maxXSDIssueLength], "") + "..."
+	}
+	v.issues = append(v.issues, XSDValidationIssue{Line: n.line, Path: path, Message: message})
 }
+
+// maxXSDIssueLength caps the length in bytes of a validation message.
+const maxXSDIssueLength = 1024
 
 func xsiAttr(n *xmlNode, local string) (string, bool) {
 	for _, a := range n.attrs {
@@ -131,10 +139,10 @@ func (v *xsdValidator) validateElement(n *xmlNode, decl *xsdElement, path string
 	case decl.simple != nil:
 		v.checkNoAttributes(n, path)
 		if v.checkNoElementChildren(n, path) {
-			v.validateSimpleValue(n, path, decl.simple, decl.fixed)
+			v.validateSimpleValue(n, path, decl.simple, decl)
 		}
 	case decl.complex != nil:
-		v.validateComplex(n, decl.complex, decl.fixed, path)
+		v.validateComplex(n, decl.complex, decl, path)
 	default:
 		// xs:anyType: any content is valid.
 	}
@@ -156,10 +164,17 @@ func (v *xsdValidator) checkNoElementChildren(n *xmlNode, path string) bool {
 	return true
 }
 
-func (v *xsdValidator) validateSimpleValue(n *xmlNode, path string, st *xsdSimpleType, fixed *string) {
+func (v *xsdValidator) validateSimpleValue(n *xmlNode, path string, st *xsdSimpleType, decl *xsdElement) {
 	value := n.stringValue()
-	if fixed != nil && value == "" {
-		value = *fixed
+	fixed := decl.fixed
+	if value == "" {
+		// An empty element takes the declared default or fixed value.
+		switch {
+		case fixed != nil:
+			value = *fixed
+		case decl.defaultVal != nil:
+			value = *decl.defaultVal
+		}
 	}
 	if err := st.validate(value); err != nil {
 		v.report(n, path, "%v", err)
@@ -224,7 +239,7 @@ func (v *xsdValidator) checkAttributeValue(n *xmlNode, path string, d *xsdAttrib
 	}
 }
 
-func (v *xsdValidator) validateComplex(n *xmlNode, ct *xsdComplexType, fixed *string, path string) {
+func (v *xsdValidator) validateComplex(n *xmlNode, ct *xsdComplexType, decl *xsdElement, path string) {
 	if ct.anyType {
 		return
 	}
@@ -236,7 +251,7 @@ func (v *xsdValidator) validateComplex(n *xmlNode, ct *xsdComplexType, fixed *st
 
 	if ct.simple != nil {
 		if v.checkNoElementChildren(n, path) {
-			v.validateSimpleValue(n, path, ct.simple, fixed)
+			v.validateSimpleValue(n, path, ct.simple, decl)
 		}
 		return
 	}

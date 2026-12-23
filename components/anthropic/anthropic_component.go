@@ -373,14 +373,11 @@ func bodyAsString(body any) (string, error) {
 	if body == nil {
 		return "", fmt.Errorf("exchange body cannot be nil")
 	}
-	switch v := body.(type) {
-	case string:
-		return v, nil
-	case []byte:
-		return string(v), nil
-	default:
-		return fmt.Sprintf("%v", v), nil
+	data, err := gocamel.PayloadBytes(body)
+	if err != nil {
+		return "", fmt.Errorf("anthropic: %w", err)
 	}
+	return string(data), nil
 }
 
 func parseTemperature(raw string) (float64, error) {

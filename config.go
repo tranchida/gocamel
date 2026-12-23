@@ -3,6 +3,7 @@ package gocamel
 import (
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -13,6 +14,7 @@ import (
 //
 //  1. Exact-name environment variable. The key is used verbatim.
 //     Example: GetConfigValue(_, "OPENAI_API_KEY") reads os.Getenv("OPENAI_API_KEY").
+//     The case must match on every platform, including Windows.
 //
 //  2. Scheme-prefixed environment variable. Built by uppercasing
 //     scheme + "_" + key with hyphens normalized to underscores (e.g.
@@ -35,7 +37,7 @@ import (
 // when none of the sources holds the key.
 func GetConfigValue(u *url.URL, key string) string {
 	// 1. Exact env var (e.g. "OPENAI_API_KEY")
-	if val := os.Getenv(key); val != "" {
+	if val := exactEnvValue(key); val != "" {
 		return val
 	}
 
@@ -78,6 +80,27 @@ func GetConfigValue(u *url.URL, key string) string {
 		}
 	}
 
+	return ""
+}
+
+// exactEnvValue returns the environment variable whose name is exactly key.
+// Windows ignores the case of variable names: os.Getenv("username") would
+// return its predefined USERNAME, the login of the current user, in place of
+// the "username" option of the URI.
+func exactEnvValue(key string) string {
+	if runtime.GOOS != "windows" {
+		return os.Getenv(key)
+	}
+	return lookupEnviron(os.Environ(), key)
+}
+
+// lookupEnviron finds a variable in "name=value" pairs, matching the case.
+func lookupEnviron(environ []string, key string) string {
+	for _, entry := range environ {
+		if name, value, ok := strings.Cut(entry, "="); ok && name == key {
+			return value
+		}
+	}
 	return ""
 }
 

@@ -333,7 +333,7 @@ func (b *RouteBuilder) ErrorHandler(handler ErrorHandler) *RouteBuilder {
 //
 //	route, err := ctx.CreateRouteBuilder().
 //	    From("direct:start").
-//	    DeadLetterChannel("file:errors", MaxRedeliveries(3), RedeliveryDelay(2*time.Second)).
+//	    DeadLetterChannel("direct:errors", MaxRedeliveries(3), RedeliveryDelay(2*time.Second)).
 //	    ProcessFunc(myProcessor).
 //	    Build()
 func (b *RouteBuilder) DeadLetterChannel(deadLetterURI string, opts ...DeadLetterChannelOption) *RouteBuilder {
@@ -762,7 +762,8 @@ func (b *RouteBuilder) SampleEvery(n int64) *RouteBuilder {
 }
 
 // WireTap adds a WireTap processor that asynchronously sends a copy of the exchange
-// to the specified endpoint without blocking the main route.
+// to the specified endpoint. The main route does not wait for the tap, unless
+// DefaultMaxConcurrency taps are already in flight.
 // The copy is independent: changes to the tapped exchange do not affect
 // the main route and vice-versa.
 //

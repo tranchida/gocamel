@@ -225,17 +225,14 @@ func (p *NetProducer) Stop() error {
 
 // Send dials the endpoint address, writes the In message body, and — when the
 // endpoint is in sync mode — waits for a reply that is published on Out.
-// Only []byte and string bodies are sent; other types send an empty payload,
-// matching the HTTP producer. In textline mode (TCP) the request is
+// The body is converted with PayloadBytes; a map, slice or struct is an error:
+// marshal it first. In textline mode (TCP) the request is
 // terminated by '\n' and the reply is read up to the next '\n', so a sync
 // producer interoperates with a textline consumer.
 func (p *NetProducer) Send(exchange *Exchange) error {
-	var payload []byte
-	switch body := exchange.GetIn().GetBody().(type) {
-	case []byte:
-		payload = body
-	case string:
-		payload = []byte(body)
+	payload, err := PayloadBytes(exchange.GetIn().GetBody())
+	if err != nil {
+		return fmt.Errorf("net: %w", err)
 	}
 	textline := p.endpoint.textline && p.endpoint.protocol == "tcp"
 	if textline {
@@ -672,16 +669,18 @@ func (c *NetConsumer) processMessage(ctx context.Context, msg []byte, remote str
 	}
 
 	// Response: Out if set, otherwise In (Apache Camel InOut semantics).
-	var payload []byte
-	switch body := exchange.GetResponse().GetBody().(type) {
-	case []byte:
-		payload = body
-	case string:
-		payload = []byte(body)
-	case nil:
+	body := exchange.GetResponse().GetBody()
+	if body == nil {
 		return nil
-	default:
-		payload = []byte(fmt.Sprintf("%v", body))
+	}
+	payload, err := PayloadBytes(body)
+	if err != nil {
+		LogError("net: the route response cannot be sent as a reply",
+			"uri", RedactURI(c.endpoint.uri),
+			"exchange_id", exchange.ID,
+			"remote", remote,
+			"error", err)
+		return nil
 	}
 	if err := sendReply(payload); err != nil {
 		LogError("net: error writing reply",

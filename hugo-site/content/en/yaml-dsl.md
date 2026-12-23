@@ -43,6 +43,7 @@ ctx.Start()
 - **Several documents**: a file may contain several YAML documents separated by `---`.
 - **Trusted configuration**: a route file can use any registered component (`exec`, `sql`, `file`, ...). Never load
   route files from untrusted sources. Inputs are limited to `MaxDocumentSize` (16 MiB).
+  An alias that refers to a node containing it, or aliases that expand to more than a million nodes, are rejected.
 
 ## Route structure
 
@@ -105,7 +106,7 @@ Durations are either milliseconds (`500`, as in Camel) or Go durations (`500ms`,
 | `stop` | `Stop` | `stop: {}` |
 | `filter` | `Filter` / Choice | see below |
 | `choice` | `Choice` | `when` list + optional `otherwise` |
-| `split` | `Split` | `tokenize`, `simple`, `parallelProcessing`, `maxConcurrency`, `aggregationStrategy` |
+| `split` | `Split` | `tokenize`, `simple`, `parallelProcessing`, `maxConcurrency`, `aggregationStrategy`. `simple: "${body}"` alone gives one exchange per element of a list |
 | `loop` | `Loop` / `LoopSimple` | `loop: {constant: 3, steps: [...]}` |
 | `multicast` | `Multicast` | each step is a branch; `parallelProcessing`, `aggregationStrategy` |
 | `pipeline` | `Pipeline` | groups steps, e.g. a multi-step multicast branch |

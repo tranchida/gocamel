@@ -44,7 +44,8 @@ ctx.Start()
 - **Plusieurs documents** : un fichier peut contenir plusieurs documents YAML séparés par `---`.
 - **Configuration de confiance** : un fichier de routes peut utiliser n'importe quel composant enregistré (`exec`,
   `sql`, `file`, ...). Ne chargez jamais de routes depuis une source non fiable. La taille est limitée à
-  `MaxDocumentSize` (16 Mio).
+  `MaxDocumentSize` (16 Mio). Un alias qui désigne un nœud le contenant, ou des alias qui produisent plus d'un million
+  de nœuds, sont rejetés.
 
 ## Structure d'une route
 
@@ -107,7 +108,7 @@ Les durées sont soit en millisecondes (`500`, comme dans Camel), soit des duré
 | `stop` | `Stop` | `stop: {}` |
 | `filter` | `Filter` / Choice | voir ci-dessous |
 | `choice` | `Choice` | liste `when` + `otherwise` optionnel |
-| `split` | `Split` | `tokenize`, `simple`, `parallelProcessing`, `maxConcurrency`, `aggregationStrategy` |
+| `split` | `Split` | `tokenize`, `simple`, `parallelProcessing`, `maxConcurrency`, `aggregationStrategy`. `simple: "${body}"` seul donne un exchange par élément d'une liste |
 | `loop` | `Loop` / `LoopSimple` | `loop: {constant: 3, steps: [...]}` |
 | `multicast` | `Multicast` | chaque step est une branche ; `parallelProcessing`, `aggregationStrategy` |
 | `pipeline` | `Pipeline` | regroupe des steps, par ex. une branche multicast à plusieurs étapes |

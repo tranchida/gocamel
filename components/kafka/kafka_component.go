@@ -76,12 +76,16 @@ func NewKafkaComponent() *KafkaComponent {
 //
 //	brokers             Comma-separated list of Kafka brokers (default: localhost:9092)
 //	groupId             Consumer group ID
-//	partition           Partition to consume from (when no groupId is set)
+//	partition           Partition to consume from (when no groupId is set). A
+//	                    consumer needs either groupId or partition.
 //	clientId            Kafka client ID
 //	topic               Topic name (alternative to the URI host/path)
 //	allowHeaderOverride true to let the CamelKafkaTopic, CamelKafkaPartitionKey and
 //	                    CamelKafkaKey headers replace the corresponding URI
 //	                    configuration when producing (default: false)
+//	acks                Broker acknowledgements the producer waits for: all
+//	                    (default), one (partition leader only) or none (a lost
+//	                    message is not reported)
 //	forwardHeaders      Comma-separated allowlist of exchange headers the
 //	                    producer forwards as Kafka record headers. When set,
 //	                    ONLY these headers are propagated. When unset, all
@@ -135,6 +139,15 @@ func (c *KafkaComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 		partition = p
 	}
 
+	// The zero value of kafka.Writer.RequiredAcks is "none", which reports a
+	// message as sent whatever happens to it.
+	acks := kafka.RequireAll
+	if v := gocamel.GetConfigValue(u, "acks"); v != "" {
+		if err := acks.UnmarshalText([]byte(strings.ToLower(v))); err != nil {
+			return nil, fmt.Errorf("invalid Kafka acks: %w", err)
+		}
+	}
+
 	clientID := gocamel.GetConfigValue(u, "clientId")
 
 	allowHeaderOverride := false
@@ -151,6 +164,7 @@ func (c *KafkaComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 		groupID:             groupID,
 		partition:           partition,
 		clientID:            clientID,
+		acks:                acks,
 		allowHeaderOverride: allowHeaderOverride,
 		forwardHeaders:      parseForwardHeaders(gocamel.GetConfigValue(u, "forwardHeaders")),
 		redelivery:          gocamel.ParseConsumerRedeliveryPolicy(u),
@@ -165,6 +179,7 @@ type KafkaEndpoint struct {
 	groupID             string
 	partition           int
 	clientID            string
+	acks                kafka.RequiredAcks
 	allowHeaderOverride bool // opt-in: CamelKafkaTopic/CamelKafkaKey headers may override URI settings
 	// forwardHeaders is the optional header allowlist: when non-nil, ONLY the
 	// listed headers are forwarded to the broker; when nil, every non-Camel,
@@ -190,8 +205,14 @@ func (e *KafkaEndpoint) CreateProducer() (gocamel.Producer, error) {
 	return &KafkaProducer{endpoint: e}, nil
 }
 
-// CreateConsumer creates a KafkaConsumer for subscribing to messages.
+// CreateConsumer creates a KafkaConsumer for subscribing to messages. The
+// endpoint must have a groupId, or the partition to read: without either, only
+// partition 0 of the topic would be consumed.
 func (e *KafkaEndpoint) CreateConsumer(processor gocamel.Processor) (gocamel.Consumer, error) {
+	if e.groupID == "" && e.partition < 0 {
+		return nil, fmt.Errorf("kafka consumer: set groupId to consume the whole topic, or partition to consume a single one: %s", gocamel.RedactURI(e.uri))
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -228,6 +249,7 @@ func (p *KafkaProducer) Start(_ context.Context) error {
 		p.endpoint.writer = &kafka.Writer{
 			Addr:         kafka.TCP(p.endpoint.brokers...),
 			Balancer:     &kafka.Hash{},
+			RequiredAcks: p.endpoint.acks,
 			BatchTimeout: 10 * time.Millisecond,
 			Transport: &kafka.Transport{
 				ClientID: p.endpoint.clientID,
@@ -317,7 +339,7 @@ func (p *KafkaProducer) filterHeaders(exchange *gocamel.Exchange) []kafka.Header
 		}
 		kafkaHeaders = append(kafkaHeaders, kafka.Header{
 			Key:   name,
-			Value: []byte(fmt.Sprintf("%v", value)),
+			Value: []byte(gocamel.FormatValue(value)),
 		})
 	}
 	return kafkaHeaders
@@ -348,17 +370,12 @@ func (p *KafkaProducer) Send(exchange *gocamel.Exchange) error {
 
 	keyBytes := p.resolveKey(exchange)
 
-	body := exchange.In.GetBody()
-	var valueBytes []byte
-	switch b := body.(type) {
-	case []byte:
-		valueBytes = b
-	case string:
-		valueBytes = []byte(b)
-	case nil:
-		valueBytes = []byte{}
-	default:
-		valueBytes = []byte(fmt.Sprintf("%v", b))
+	valueBytes, err := gocamel.PayloadBytes(exchange.In.GetBody())
+	if err != nil {
+		return fmt.Errorf("kafka: %w", err)
+	}
+	if valueBytes == nil {
+		valueBytes = []byte{} // an empty record: a nil value is a tombstone
 	}
 
 	kafkaHeaders := p.filterHeaders(exchange)

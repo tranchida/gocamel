@@ -272,3 +272,36 @@ func TestMemoryIdempotentRepository_BoundedCapacity(t *testing.T) {
 	assert.False(t, hasA, "WithCapacity(1) must evict a when b is added")
 	assert.True(t, hasB)
 }
+
+func TestIdempotentConsumer_MissingKeyIsAnErrorNotADuplicate(t *testing.T) {
+	repo := NewMemoryIdempotentRepository()
+	consumer, err := NewSimpleIdempotentConsumer("${header.MessageId}", repo)
+	require.NoError(t, err)
+
+	for range 2 {
+		err := consumer.Process(NewExchange(context.Background()))
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrStopRouting, "a message without key must not be dropped as a duplicate")
+	}
+	exists, err := repo.Contains(context.Background(), "<nil>")
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	ex := NewExchange(context.Background())
+	ex.In.SetHeader("MessageId", "")
+	assert.Error(t, consumer.Process(ex))
+
+	ex.In.SetHeader("MessageId", []byte("m1"))
+	require.NoError(t, consumer.Process(ex))
+	exists, err = repo.Contains(context.Background(), "m1")
+	require.NoError(t, err)
+	assert.True(t, exists)
+
+	partial, err := NewSimpleIdempotentConsumer("${header.tenant}-${header.id}", repo)
+	require.NoError(t, err)
+	ex = NewExchange(context.Background())
+	ex.In.SetHeader("tenant", "acme")
+	err = partial.Process(ex)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrStopRouting)
+}

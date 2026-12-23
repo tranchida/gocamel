@@ -89,7 +89,7 @@ func (p *ClaimCheck) Process(exchange *Exchange) error {
 		if resolvedKey == "" {
 			// Try to get from header
 			if k, ok := exchange.GetIn().GetHeader("CamelClaimCheckKey"); ok {
-				resolvedKey = fmt.Sprintf("%v", k)
+				resolvedKey = FormatValue(k)
 			} else {
 				return fmt.Errorf("claim check %s error: no key provided and header CamelClaimCheckKey missing", p.operation)
 			}
@@ -124,7 +124,7 @@ func (p *ClaimCheck) Process(exchange *Exchange) error {
 	case ClaimCheckDiscard:
 		if resolvedKey == "" {
 			if k, ok := exchange.GetIn().GetHeader("CamelClaimCheckKey"); ok {
-				resolvedKey = fmt.Sprintf("%v", k)
+				resolvedKey = FormatValue(k)
 			} else {
 				return fmt.Errorf("claim check discard error: no key provided")
 			}

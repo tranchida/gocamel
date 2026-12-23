@@ -172,3 +172,10 @@ func TestGetConfigValue_UnifiedCredentialsAndNilURL(t *testing.T) {
 	uLegacy := mustParseURL(t, "custom-scheme://host?opt=from-query")
 	assert.Equal(t, "legacy-env", GetConfigValue(uLegacy, "opt"))
 }
+
+func TestLookupEnviron_MatchesCase(t *testing.T) {
+	environ := []string{"USERNAME=windows-login", "OPENAI_API_KEY=k=1", "malformed"}
+	assert.Equal(t, "", lookupEnviron(environ, "username"), "Windows' USERNAME must not replace the username option")
+	assert.Equal(t, "k=1", lookupEnviron(environ, "OPENAI_API_KEY"))
+	assert.Equal(t, "", lookupEnviron(environ, "malformed"))
+}

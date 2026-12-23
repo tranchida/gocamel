@@ -44,7 +44,7 @@ func NewOllamaComponent() *OllamaComponent {
 //     API key. It is sent, as a Bearer token over HTTPS, only when host is
 //     ollama.com or one of its subdomains; other hosts never receive it.
 //   - model      (required in chat/generate, optional in embed) Model name.
-//   - system     (optional, generate) System prompt.
+//   - system     (optional, chat and generate) System prompt.
 //   - stream     (default false) Streaming responses. Disabled for pipeline
 //     determinism in v1.
 //   - keepAlive  (optional duration, e.g. "5m") Model retention in memory.
@@ -311,15 +311,16 @@ func (p *OllamaProducer) sendChat(exchange *gocamel.Exchange, client ollamaAPI) 
 	}
 	model := p.resolveModel(exchange)
 
+	var messages []api.Message
+	if system := p.resolveSystem(exchange); system != "" {
+		messages = append(messages, api.Message{Role: "system", Content: system})
+	}
 	req := &api.ChatRequest{
 		Model:    model,
-		Messages: []api.Message{{Role: "user", Content: prompt}},
+		Messages: append(messages, api.Message{Role: "user", Content: prompt}),
 		Stream:   boolPtr(false),
 	}
 	p.applyOptions(req)
-	if v, ok := p.overrideHeader(exchange, "OllamaSystem"); ok {
-		req.Messages = append([]api.Message{{Role: "system", Content: v}}, req.Messages...)
-	}
 
 	ctx := exchange.Context
 	if ctx == nil {
@@ -352,22 +353,14 @@ func (p *OllamaProducer) sendGenerate(exchange *gocamel.Exchange, client ollamaA
 		return err
 	}
 	model := p.resolveModel(exchange)
-	p.mu.RLock()
-	system := p.system
-	p.mu.RUnlock()
-	if v, ok := p.overrideHeader(exchange, "OllamaSystem"); ok {
-		system = v
-	}
 
 	req := &api.GenerateRequest{
 		Model:  model,
 		Prompt: prompt,
+		System: p.resolveSystem(exchange),
 		Stream: boolPtr(false),
 	}
 	p.applyOptions(req)
-	if system != "" {
-		req.System = system
-	}
 
 	ctx := exchange.Context
 	if ctx == nil {
@@ -434,6 +427,17 @@ func (p *OllamaProducer) resolveModel(exchange *gocamel.Exchange) string {
 	return p.model
 }
 
+// resolveSystem returns the effective system prompt, allowing per-message
+// override via the OllamaSystem header when allowHeaderOverride is set.
+func (p *OllamaProducer) resolveSystem(exchange *gocamel.Exchange) string {
+	if v, ok := p.overrideHeader(exchange, "OllamaSystem"); ok {
+		return v
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.system
+}
+
 // overrideHeader returns a per-message override header.
 //
 // SECURITY: the OllamaModel and OllamaSystem headers are honoured only when
@@ -492,14 +496,11 @@ func bodyAsString(body any) (string, error) {
 	if body == nil {
 		return "", fmt.Errorf("exchange body cannot be nil")
 	}
-	switch v := body.(type) {
-	case string:
-		return v, nil
-	case []byte:
-		return string(v), nil
-	default:
-		return fmt.Sprintf("%v", v), nil
+	data, err := gocamel.PayloadBytes(body)
+	if err != nil {
+		return "", fmt.Errorf("ollama: %w", err)
 	}
+	return string(data), nil
 }
 
 // getStringHeader returns a string-typed exchange In header.

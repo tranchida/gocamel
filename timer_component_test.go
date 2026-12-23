@@ -312,3 +312,19 @@ func TestTimerConsumer_DelayZeroCancelledCtxAndValidationAndConcurrentStop(t *te
 		require.NoError(t, <-stop2Done)
 	})
 }
+
+func TestTimerEndpoint_AcceptsMillisecondsAndDurations(t *testing.T) {
+	for uri, want := range map[string][2]int64{
+		"timer:t?period=5000&delay=10":   {5000, 10},
+		"timer:t?period=5s&delay=1m":     {5000, 60000},
+		"timer:t?period=250ms&delay=0":   {250, 0},
+		"timer:t?period=10us&delay=1.5s": {1, 1500},
+	} {
+		ep, err := NewTimerComponent().CreateEndpoint(uri)
+		require.NoError(t, err, uri)
+		timer := ep.(*TimerEndpoint)
+		assert.Equal(t, want, [2]int64{timer.period, timer.delay}, uri)
+	}
+	_, err := NewTimerComponent().CreateEndpoint("timer:t?period=-5s")
+	assert.Error(t, err)
+}

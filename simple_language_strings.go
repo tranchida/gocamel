@@ -19,7 +19,7 @@ func applyStringFunction(funcName string, val interface{}, args []interface{}) (
 		return nil, nil
 	}
 
-	strVal := fmt.Sprintf("%v", val)
+	strVal := FormatValue(val)
 
 	switch strings.ToLower(funcName) {
 	case "trim":
@@ -78,8 +78,8 @@ func applyStringFunction(funcName string, val interface{}, args []interface{}) (
 		if len(args) < 2 {
 			return strVal, nil
 		}
-		oldStr := fmt.Sprintf("%v", args[0])
-		newStr := fmt.Sprintf("%v", args[1])
+		oldStr := FormatValue(args[0])
+		newStr := FormatValue(args[1])
 		return strings.ReplaceAll(strVal, oldStr, newStr), nil
 	case "normalizewhitespace":
 		// Replace tabs, newlines, and carriage returns with spaces
@@ -92,7 +92,7 @@ func applyStringFunction(funcName string, val interface{}, args []interface{}) (
 	case "split":
 		sep := ","
 		if len(args) >= 1 {
-			sep = fmt.Sprintf("%v", args[0])
+			sep = FormatValue(args[0])
 		}
 		limit := -1
 		if len(args) >= 2 {
@@ -143,7 +143,7 @@ func padString(funcName, strVal string, args []interface{}, atStart bool) (strin
 	targetLen := int(targetFloat)
 	padChar := " "
 	if len(args) >= 2 {
-		padChar = fmt.Sprintf("%v", args[1])
+		padChar = FormatValue(args[1])
 	}
 	strRuneLen := utf8.RuneCountInString(strVal)
 	if strRuneLen >= targetLen || padChar == "" {

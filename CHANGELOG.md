@@ -4,6 +4,58 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+Correctness release following a full code review: messages lost without an error, payloads altered on the way, and a few inputs able to stop a process or keep a CPU busy. Component and DSL modules use the new `FormatValue`, `PayloadBytes`, `ValidateFileOptions` and `SimpleTemplate.EvaluateValue` functions, so they require this version of the core.
+
+### Changed
+
+- **Unsupported bodies are errors**: a map, a slice or a struct sent to `file`, `ftp`, `sftp`, `smb`, `kafka`, `nats`, `stomp`, `redis`, `grpc`, `mail`, `telegram`, `webex`, `net`, `exec` (stdin) or an AI component used to be sent as its Go representation (`map[id:1]`) or as an empty payload. Marshal it first. Readers, numbers, booleans, errors and `fmt.Stringer` values are accepted everywhere.
+- **`kafka` acknowledgements**: the producer waits for all the in-sync replicas (new `acks` option: `all` by default, `one`, `none`). It did not wait for any acknowledgement, so a message that was never stored was reported as sent.
+- **`kafka` consumer**: creating a consumer without `groupId` nor `partition` is an error. It silently read partition 0 only.
+- **`CamelFileName` with `recursive=true` (`file`, `ftp`, `sftp`, `smb`)**: the header is the path relative to the endpoint directory (`sub/a.txt`), as in Apache Camel, instead of the base name: files with the same name in two directories overwrote each other at the destination. Use `${file:onlyname}` for the former value.
+- **`move` and `moveFailed` with `recursive=true` (`ftp`, `sftp`, `smb`)**: the subdirectory of the file is kept under the target directory (`/done/sub/a.txt` instead of `/done/a.txt`), for the same reason.
+- **`fileExist` and `readLock`**: an unknown value is an error, and the case is ignored. A typo such as `fileExist=append` used to overwrite the file.
+- **Idempotent consumer**: an exchange whose key is empty or has a missing placeholder fails. All of them shared one key, so every message but the first was dropped as a duplicate.
+- **Large JSON integers**: integers beyond 2^53 are decoded as `json.Number` instead of a rounded `float64`.
+- **HTTP**: the values of a repeated request header are joined with `, ` (`; ` for `Cookie`) instead of being cut to the first one, and the default client honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` and uses HTTP/2 when the server supports it.
+- **`pop3` sessions**: the consumer opens a session for each poll by default (`disconnect=true`), because a POP3 session does not see the messages that arrive after it was opened.
+- **`webex`**: `ignoreEmptyMessages` no longer drops the messages that have files and no text.
+
+### Added
+
+- **`gocamel.FormatValue` and `gocamel.PayloadBytes`**: the text form of a header or body value, and the bytes to send for a body, for custom components.
+- **`gocamel.ValidateFileOptions`**: checks the `fileExist` and `readLock` options of a file-based endpoint.
+- **`SimpleTemplate.EvaluateValue`**: the value of a single placeholder, not converted to text.
+- **`timer`**: `period` and `delay` accept Go durations (`5s`) besides milliseconds.
+- **`sql-stored`**: a `[]any` or scalar slice body gives positional `IN` parameters.
+- **YAML DSL**: `split` with `simple: "${body}"` gives one exchange per element of a list.
+
+### Security
+
+- **YAML route files**: an alias placed inside its own anchor ended the process with a stack overflow, and nested aliases could exhaust the memory. Both are now errors.
+- **XPath and XSD**: comparing two node-sets and checking a long number took quadratic time, so a small document could keep a CPU busy. Both are linear. The same applies to documents with many CDATA sections.
+
+### Fixed
+
+- **Predicates**: `!${a}`, `not ${a}`, `${a} and ${b}` and `${a} or ${b}` were evaluated as strings, which are always true, in `Filter`, `When` and `Validate`.
+- **Simple, JSONPath, `Interpolate`**: a `[]byte` value was rendered as a list of integers and a JSON number in scientific notation (`1.2345678e+07`).
+- **JSON, XML, CSV**: a UTF-8 byte order mark at the start of a payload is ignored.
+- **XSD**: recursive types and groups compile whatever the order of the declarations, chameleon and circular includes resolve, `xs:boolean` schema attributes accept `1` and `0`, element defaults are applied, `\w` and `\d` follow Unicode, and range facets work on gregorian types and durations.
+- **Aggregator**: a repository error during a timeout completion is retried instead of abandoning the group. The SQL repository restores `[]byte` bodies, headers and properties (rows already stored stay readable).
+- **Circuit breaker**: a half-open probe that ends with `ErrStopRouting` (a filter, a buffering aggregator) closes the circuit, which otherwise stayed open for good.
+- **`Stop()`** in a branch of a multicast or a splitter no longer stops the parent route.
+- **`exec`**: on Unix, `timeout` also kills the processes started by the command. `Send` waited for them.
+- **`sql`**: `WITH ... INSERT/UPDATE/DELETE` gives the number of affected rows.
+- **Configuration**: the `USERNAME` variable that Windows always defines no longer replaces the `username` option.
+- **`file`**: the initial scan honours `readLock=changed` instead of consuming files that are still being written, the files of a directory moved into the watched tree are consumed, and `file:dir` URIs name a directory.
+- **`ftp`, `sftp`, `smb`**: `Stop()` lets the current file finish. Its connection was closed before the file was deleted, moved or unlocked, so the file was consumed again. A cancelled `Send` no longer hangs on a silent server, and the FTP producer creates the missing directories.
+- **`stomp`, `nats`**: the producer reconnects once its connection is closed, instead of failing until the route is restarted.
+- **`mail` (SMTP)**: non-ASCII subjects and display names are encoded (RFC 2047).
+- **`mail` (IMAP, POP3)**: a message with several text parts keeps all of them instead of the last one, and attachments with the same name are numbered instead of overwriting each other. With `fetchSize`, messages that always fail no longer keep the others from being processed, and in IDLE mode the messages beyond `fetchSize` no longer wait for the next notification.
+- **`mail` (POP3)**: each message is processed once. Without `delete=true`, every poll processed the whole mailbox again. The unique IDs (`UIDL`) are kept in memory.
+- **`grpc`**: the producer no longer forwards the HTTP headers that describe a connection, nor the headers that are not valid metadata (unless `forwardHeaders` lists them): a request received by an `http` consumer could not be sent to a gRPC server.
+- **`ollama`**: the `system` option also applies to the `chat` mode.
+- **YAML DSL**: `split` with `tokenize` gave no part at all for a `[]byte` body, which is what the file and network consumers produce.
+
 ## [v1.1.0] - 2026-12-20
 
 Feature release: stdlib-only XPath 1.0 and XML Schema (XSD) validation in the core, a declarative YAML route DSL (new `dsl/yaml` module), the new Cisco Webex component (`components/webex`), and a fix for Simple predicates with operators between placeholders. No breaking change. Every component, DSL and observability module at v1.1.0 requires core v1.1.0 (`dsl/yaml` uses the new `RouteBuilder.Within`).

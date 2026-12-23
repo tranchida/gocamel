@@ -735,7 +735,7 @@ func TestSFTPEndpoint_SecurityPrivateKeyKnownHostsAndProducerEdges(t *testing.T)
 
 		exBadBody := gocamel.NewExchange(context.Background())
 		exBadBody.GetIn().SetHeader(gocamel.CamelFileName, "ok.txt")
-		exBadBody.SetBody(12345)
+		exBadBody.SetBody(map[string]any{"a": 1})
 		require.Error(t, prodRoot.Send(exBadBody))
 
 		exBigReader := gocamel.NewExchange(context.Background())
@@ -966,4 +966,167 @@ func TestSFTPConsumer_ReadLocksPostProcessingAndEdgeCases(t *testing.T) {
 		cancel()
 		require.NoError(t, consumer.Stop())
 	})
+}
+
+func TestRelativeName(t *testing.T) {
+	for _, tc := range [][3]string{
+		{".", "a.txt", "a.txt"},
+		{"/", "/sub/a.txt", "sub/a.txt"},
+		{"in", "in/a.txt", "a.txt"},
+		{"/in/", "/in/sub/er/a.txt", "sub/er/a.txt"},
+		{`in\box`, `in\box\sub\a.txt`, "sub/a.txt"},
+	} {
+		if got := relativeName(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("relativeName(%q, %q) = %q, want %q", tc[0], tc[1], got, tc[2])
+		}
+	}
+}
+
+func TestEndpoint_RejectsUnknownOptionValues(t *testing.T) {
+	for _, query := range []string{"fileExist=Overwrite", "readLock=change"} {
+		if _, err := NewSFTPComponent().CreateEndpoint("sftp://localhost/share/in?" + query); err == nil {
+			t.Errorf("%s: expected an error", query)
+		}
+	}
+}
+
+// Stopping used to close the connection under the exchange in progress: the
+// file was processed but not deleted, and processed again after a restart.
+func TestSFTPConsumer_StopLetsTheCurrentFileFinish(t *testing.T) {
+	for _, query := range []string{"delete=true", "delete=true&disconnect=true", "delete=true&readLock=rename", "move=done&readLock=markerFile"} {
+		t.Run(query, func(t *testing.T) {
+			srv := newFakeSFTPServer(t, "tcp", "127.0.0.1:0")
+			srv.addFile(t, "/in/a.txt", "one")
+			srv.addFile(t, "/in/b.txt", "two")
+			ep, err := NewSFTPComponent().CreateEndpoint("sftp://" + srv.addr() + "/in?strictHostKeyChecking=false&initialDelay=0s&delay=1h&" + query)
+			require.NoError(t, err)
+
+			started, release := make(chan struct{}), make(chan struct{})
+			var routed atomic.Int32
+			consumer, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(*gocamel.Exchange) error {
+				if routed.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return nil
+			}))
+			require.NoError(t, err)
+			require.NoError(t, consumer.Start(context.Background()))
+			<-started
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- consumer.Stop() }()
+			select {
+			case <-stopped:
+				t.Fatal("Stop did not wait for the exchange")
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(release)
+			require.NoError(t, <-stopped)
+
+			_, left := srv.getFile("/in/a.txt")
+			assert.False(t, left, "the processed file must be deleted or moved")
+			for _, lock := range []string{".camelLock", ".camelExclusiveReadLock"} {
+				_, left = srv.getFile("/in/a.txt" + lock)
+				assert.False(t, left, lock)
+			}
+			content, _ := srv.getFile("/in/b.txt")
+			assert.Equal(t, "two", content, "no other file is consumed once stopped")
+			assert.EqualValues(t, 1, routed.Load())
+		})
+	}
+}
+
+func TestSFTPConsumer_RecursiveKeepsRelativeNames(t *testing.T) {
+	srv := newFakeSFTPServer(t, "tcp", "127.0.0.1:0")
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		srv.addFile(t, "/in/"+name, name)
+	}
+	ep, err := NewSFTPComponent().CreateEndpoint("sftp://" + srv.addr() + "/in?strictHostKeyChecking=false&initialDelay=0s&delay=1h&recursive=true&include=^x&move=/done")
+	require.NoError(t, err)
+	received := make(chan [2]string, 10)
+	consumer, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(ex *gocamel.Exchange) error {
+		name, _ := ex.GetHeaderAsString(gocamel.CamelFileName)
+		received <- [2]string{name, gocamel.FormatValue(ex.GetIn().GetBody())}
+		return nil
+	}))
+	require.NoError(t, err)
+	require.NoError(t, consumer.Start(context.Background()))
+	t.Cleanup(func() { _ = consumer.Stop() })
+	for range 3 {
+		select {
+		case got := <-received:
+			assert.Equal(t, got[1], got[0])
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing file")
+		}
+	}
+	require.NoError(t, consumer.Stop())
+	for _, name := range []string{"x.txt", "a/x.txt", "b/c/x.txt"} {
+		content, _ := srv.getFile("/done/" + name)
+		assert.Equal(t, name, content, "moved files must not overwrite each other")
+	}
+}
+
+// The library has no timeout once connected: a silent server blocked Send, and
+// then Stop, forever.
+func TestSFTPProducer_CancelledSendReturns(t *testing.T) {
+	srv := newFakeSFTPServer(t, "tcp", "127.0.0.1:0")
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = proxy.Close() })
+	var silent atomic.Bool
+	go func() { // relays the connection until silent is set
+		client, err := proxy.Accept()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		server, err := net.Dial("tcp", srv.addr())
+		if err != nil {
+			return
+		}
+		defer server.Close()
+		go func() { _, _ = io.Copy(server, client) }()
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := server.Read(buf)
+			if err != nil {
+				return
+			}
+			if !silent.Load() {
+				_, _ = client.Write(buf[:n])
+			}
+		}
+	}()
+
+	ep, err := NewSFTPComponent().CreateEndpoint("sftp://" + proxy.Addr().String() + "/out/?strictHostKeyChecking=false")
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+	send := func(ctx context.Context) error {
+		ex := gocamel.NewExchange(ctx)
+		ex.GetIn().SetBody("x")
+		ex.GetIn().SetHeader(gocamel.CamelFileName, "a.txt")
+		return producer.Send(ex)
+	}
+	require.NoError(t, send(t.Context()))
+
+	silent.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	sent := make(chan error, 1)
+	go func() { sent <- send(ctx) }()
+	select {
+	case err := <-sent:
+		t.Fatalf("Send returned %v without an answer from the server", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-sent:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send is still blocked")
+	}
+	require.NoError(t, producer.Stop())
 }

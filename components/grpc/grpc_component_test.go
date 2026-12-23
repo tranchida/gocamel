@@ -923,3 +923,68 @@ func TestGRPCProducer_ChecksStartedAndAppliesTimeoutAndFiltersCamelMetadata(t *t
 	assert.True(t, ok)
 	assert.Equal(t, "safe", replyVal)
 }
+
+// An HTTP request forwarded to a gRPC endpoint always failed: its Connection
+// and Content-Length headers were sent as metadata.
+func TestGRPCProducer_IgnoresHeadersInvalidAsMetadata(t *testing.T) {
+	ctx := context.Background()
+	component := NewGRPCComponent()
+	address := startMetadataEchoServer(t, component, ctx, "x-kept")
+	producer := newStartedProducer(t, component, ctx, "grpc://"+address+"/test.EchoService/Echo")
+
+	assert.Equal(t, "yes", sendAndGetBody(t, producer, ctx, map[string]string{
+		"X-Kept":            "yes",
+		"Connection":        "keep-alive",
+		"Keep-Alive":        "timeout=5",
+		"Transfer-Encoding": "chunked",
+		"Content-Length":    "2",
+		"Host":              "example.com",
+		"TE":                "trailers",
+		"Upgrade":           "h2c",
+		"X-City":            "Genève",
+		"X Space":           "invalid name",
+		"X-Data-Bin":        "\x00\xff",
+	}))
+
+	listed := newStartedProducer(t, component, ctx, "grpc://"+address+"/test.EchoService/Echo?forwardHeaders=X-City,Host")
+	assert.Empty(t, sendAndGetBody(t, listed, ctx, map[string]string{"Host": "example.com"}))
+	exchange := gocamel.NewExchange(ctx)
+	exchange.In.SetHeader("X-City", "Genève")
+	assert.ErrorContains(t, listed.Send(exchange), "x-city", "a header to forward must not be dropped silently")
+}
+
+func TestGRPCProducer_HeaderAndBodyConversion(t *testing.T) {
+	ctx := context.Background()
+	component := NewGRPCComponent()
+	address := startMetadataEchoServer(t, component, ctx, "x-value")
+	producer := newStartedProducer(t, component, ctx, "grpc://"+address+"/test.EchoService/Echo")
+
+	exchange := gocamel.NewExchange(ctx)
+	exchange.In.SetHeader("X-Value", []byte("bytes"))
+	require.NoError(t, producer.Send(exchange))
+	assert.Equal(t, "bytes", gocamel.FormatValue(exchange.Out.GetBody()))
+
+	exchange = gocamel.NewExchange(ctx)
+	exchange.In.SetBody(map[string]any{"a": 1})
+	assert.ErrorContains(t, producer.Send(exchange), "unsupported body type")
+
+	_, err := RawBytesCodec{}.Marshal(map[string]any{"a": 1})
+	assert.ErrorContains(t, err, "unsupported body type")
+}
+
+func TestGRPCConsumer_UnsupportedResponseIsAnError(t *testing.T) {
+	ctx := context.Background()
+	component := NewGRPCComponent()
+	endpoint, err := component.CreateEndpoint("grpc://127.0.0.1:0/test.EchoService/Echo")
+	require.NoError(t, err)
+	consumer, err := endpoint.CreateConsumer(gocamel.ProcessorFunc(func(e *gocamel.Exchange) error {
+		e.GetOut().SetBody(map[string]any{"a": 1})
+		return nil
+	}))
+	require.NoError(t, err)
+	require.NoError(t, consumer.Start(ctx))
+	t.Cleanup(func() { _ = consumer.Stop() })
+
+	producer := newStartedProducer(t, component, ctx, "grpc://"+consumer.(*GRPCConsumer).Address()+"/test.EchoService/Echo")
+	assert.ErrorContains(t, producer.Send(gocamel.NewExchange(ctx)), "failed to marshal response")
+}

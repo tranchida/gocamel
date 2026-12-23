@@ -2,6 +2,7 @@ package gocamel
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -31,6 +32,10 @@ func toBool(val interface{}) bool {
 	switch v := val.(type) {
 	case bool:
 		return v
+	case []byte:
+		return toBool(string(v))
+	case json.Number:
+		return toBool(string(v))
 	case string:
 		s := strings.ToLower(strings.TrimSpace(v))
 		if s == "" || s == "false" || s == "0" || s == "no" || s == "<nil>" {
@@ -101,7 +106,7 @@ func checkType(val interface{}, typeName string) bool {
 		return false
 	case "float", "double", "number":
 		switch val.(type) {
-		case float32, float64:
+		case float32, float64, json.Number:
 			return true
 		}
 		return false
@@ -125,7 +130,7 @@ func checkType(val interface{}, typeName string) bool {
 
 // containsValue checks if value is in the list
 func containsValue(list []string, val interface{}) bool {
-	valStr := fmt.Sprintf("%v", val)
+	valStr := FormatValue(val)
 	for _, item := range list {
 		if item == valStr {
 			return true
@@ -346,6 +351,28 @@ func compareIntAndString(i int64, u uint64, isUnsigned bool, s string, op string
 	return compareOrdered(leftStr, s, op)
 }
 
+// normalizeOperand gives a payload type the Go type compareValues reasons on: a
+// []byte body compares as its text and a json.Number as an integer when it
+// fits, so that large ids are not compared through a rounding float64.
+func normalizeOperand(val interface{}) interface{} {
+	switch v := val.(type) {
+	case []byte:
+		return string(v)
+	case json.Number:
+		if i, err := strconv.ParseInt(string(v), 10, 64); err == nil {
+			return i
+		}
+		if u, err := strconv.ParseUint(string(v), 10, 64); err == nil {
+			return u
+		}
+		if f, ok := parseFiniteFloat(string(v)); ok && strings.ContainsAny(string(v), ".eE") {
+			return f
+		}
+		return string(v)
+	}
+	return val
+}
+
 // compareValues compares two values with the given operator
 func compareValues(left interface{}, op string, right interface{}) (bool, error) {
 	// Handle nil values - nil is only equal to nil, all other comparisons return false
@@ -366,6 +393,7 @@ func compareValues(left interface{}, op string, right interface{}) (bool, error)
 		return false, fmt.Errorf("unknown operator: %s", op)
 	}
 
+	left, right = normalizeOperand(left), normalizeOperand(right)
 	ls, lIsStr := left.(string)
 	rs, rIsStr := right.(string)
 	if lIsStr && rIsStr {
@@ -410,7 +438,7 @@ func compareValues(left interface{}, op string, right interface{}) (bool, error)
 		if rf, ok := parseFiniteFloat(rs); ok {
 			return compareOrdered(lf, rf, op)
 		}
-		return compareOrdered(fmt.Sprintf("%v", left), rs, op)
+		return compareOrdered(FormatValue(left), rs, op)
 	case lIsStr && rIsFloat:
 		if math.IsNaN(rf) {
 			return op == "!=", nil
@@ -418,11 +446,11 @@ func compareValues(left interface{}, op string, right interface{}) (bool, error)
 		if lf, ok := parseFiniteFloat(ls); ok {
 			return compareOrdered(lf, rf, op)
 		}
-		return compareOrdered(ls, fmt.Sprintf("%v", right), op)
+		return compareOrdered(ls, FormatValue(right), op)
 	}
 
-	leftStr := fmt.Sprintf("%v", left)
-	rightStr := fmt.Sprintf("%v", right)
+	leftStr := FormatValue(left)
+	rightStr := FormatValue(right)
 	if leftNum, ok := parseFiniteFloat(leftStr); ok {
 		if rightNum, ok := parseFiniteFloat(rightStr); ok {
 			return compareOrdered(leftNum, rightNum, op)

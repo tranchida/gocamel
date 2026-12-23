@@ -362,6 +362,15 @@ Two further behaviour changes are unlikely to need action: splitting a
 the HTTP consumer no longer echoes unchanged inbound request headers in its
 response.
 
+**Next release changes.** Messages that were lost or altered without an error now fail or arrive intact. These points may need action:
+
+- **Bodies:** a map, a slice or a struct sent to a file, messaging, mail, gRPC, network or AI component is an error instead of being sent as its Go representation. Marshal it first (`MarshalJson()`).
+- **`kafka`:** the producer waits for all the in-sync replicas (`acks=one` or `acks=none` to relax it), and a consumer needs `groupId` or `partition`.
+- **`file`, `ftp`, `sftp`, `smb`:** with `recursive=true`, `CamelFileName` holds the relative path (`sub/a.txt`; `${file:onlyname}` gives the base name), and the remote `move`/`moveFailed` keep the subdirectory. An unknown `fileExist` or `readLock` value is an error.
+- **Idempotent consumer:** a message without a key fails instead of being dropped as a duplicate.
+- **JSON:** integers beyond 2^53 are decoded as `json.Number` instead of a rounded `float64`.
+- **`http`:** the values of a repeated request header are joined with `, `, and the default client uses the proxy environment variables.
+
 **v1.0.0 release changes.** These security, concurrency, and semantic fixes introduce breaking or visible behaviour changes:
 
 - **`sql-stored` parameters:** unordered `map[string]any` bodies are rejected (pass `[]gocamel.StoredProcedureParam` in deterministic positional order), and `ParamDirectionOut` / `ParamDirectionInOut` parameters return an error instead of being bound silently as plain `IN` values.

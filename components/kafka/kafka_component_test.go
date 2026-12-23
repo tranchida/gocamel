@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/protocol"
+	"github.com/segmentio/kafka-go/protocol/produce"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -205,7 +207,7 @@ func TestKafkaProducer_ForwardHeadersAllowlist(t *testing.T) {
 
 func TestKafkaConsumer_StopReleasesEndpointRegistration(t *testing.T) {
 	component := NewKafkaComponent()
-	endpoint, err := component.CreateEndpoint("kafka:test-topic?brokers=localhost:9092")
+	endpoint, err := component.CreateEndpoint("kafka:test-topic?brokers=localhost:9092&groupId=g")
 	require.NoError(t, err)
 
 	consumer, err := endpoint.CreateConsumer(gocamel.ProcessorFunc(func(*gocamel.Exchange) error { return nil }))
@@ -361,7 +363,7 @@ func TestKafkaEndpoint_RejectsHugePartitionAndRedactsURI(t *testing.T) {
 	require.Error(t, badConsumer.Start(context.Background()))
 	require.NoError(t, badConsumer.Stop())
 
-	ep, err := component.CreateEndpoint("kafka:orders?brokers=localhost:9092&password=super-secret&token=tok-secret")
+	ep, err := component.CreateEndpoint("kafka:orders?brokers=localhost:9092&groupId=g&password=super-secret&token=tok-secret")
 	require.NoError(t, err)
 
 	redacted := ep.URI()
@@ -380,7 +382,7 @@ func TestKafkaEndpoint_RejectsHugePartitionAndRedactsURI(t *testing.T) {
 
 func TestKafkaProducer_UsesHashBalancerAndClientID(t *testing.T) {
 	component := NewKafkaComponent()
-	ep, err := component.CreateEndpoint("kafka:orders?brokers=127.0.0.1:9092&clientId=billing-service")
+	ep, err := component.CreateEndpoint("kafka:orders?brokers=127.0.0.1:9092&groupId=g&clientId=billing-service")
 	require.NoError(t, err)
 	ke := ep.(*KafkaEndpoint)
 
@@ -494,4 +496,96 @@ func TestKafkaConsumer_StopWaitsBeforeClearingRegistration(t *testing.T) {
 	// After Stop completes, registration is cleared.
 	_, err = ep.CreateConsumer(gocamel.ProcessorFunc(func(*gocamel.Exchange) error { return nil }))
 	assert.NoError(t, err)
+}
+
+// producing records the produce requests instead of sending them.
+type producing struct{ requests chan *produce.Request }
+
+func (r producing) RoundTrip(ctx context.Context, addr net.Addr, request protocol.Message) (protocol.Message, error) {
+	if req, ok := request.(*produce.Request); ok {
+		r.requests <- req
+	}
+	return recordingTransport{topics: make(chan string, 1)}.RoundTrip(ctx, addr, request)
+}
+
+// Without RequiredAcks the library does not wait for the broker: a message that
+// was never stored was reported as sent.
+func TestKafkaProducer_WaitsForAcknowledgements(t *testing.T) {
+	for query, want := range map[string]int16{
+		"":           -1,
+		"?acks=all":  -1,
+		"?acks=ALL":  -1,
+		"?acks=-1":   -1,
+		"?acks=one":  1,
+		"?acks=none": 0,
+	} {
+		ep, err := NewKafkaComponent().CreateEndpoint("kafka:orders" + query)
+		require.NoError(t, err, query)
+		producer, err := ep.CreateProducer()
+		require.NoError(t, err)
+		require.NoError(t, producer.Start(context.Background()))
+		requests := make(chan *produce.Request, 1)
+		ep.(*KafkaEndpoint).writer.Transport = producing{requests}
+		exchange := gocamel.NewExchange(context.Background())
+		exchange.SetBody("x")
+		require.NoError(t, producer.Send(exchange))
+		assert.Equal(t, want, (<-requests).Acks, query)
+		require.NoError(t, producer.Stop())
+	}
+	_, err := NewKafkaComponent().CreateEndpoint("kafka:orders?acks=some")
+	assert.Error(t, err)
+}
+
+// Without a group or a partition the library reads partition 0 only: the
+// messages of the other partitions were silently ignored.
+func TestKafkaConsumer_RequiresGroupOrPartition(t *testing.T) {
+	for query, valid := range map[string]bool{
+		"":                       false,
+		"?brokers=b:9092":        false,
+		"?groupId=g":             true,
+		"?partition=0":           true,
+		"?groupId=g&partition=2": true,
+	} {
+		ep, err := NewKafkaComponent().CreateEndpoint("kafka:orders" + query)
+		require.NoError(t, err, query)
+		_, err = ep.CreateConsumer(gocamel.ProcessorFunc(func(*gocamel.Exchange) error { return nil }))
+		if valid {
+			assert.NoError(t, err, query)
+		} else {
+			assert.ErrorContains(t, err, "groupId", query)
+		}
+	}
+}
+
+func TestKafkaProducer_BodyAndHeaderValues(t *testing.T) {
+	ep, err := NewKafkaComponent().CreateEndpoint("kafka:orders")
+	require.NoError(t, err)
+	producer, err := ep.CreateProducer()
+	require.NoError(t, err)
+	require.NoError(t, producer.Start(context.Background()))
+	t.Cleanup(func() { _ = producer.Stop() })
+	requests := make(chan *produce.Request, 1)
+	ep.(*KafkaEndpoint).writer.Transport = producing{requests}
+
+	for _, tc := range []struct {
+		body any
+		want string
+	}{{"text", "text"}, {[]byte("raw"), "raw"}, {float64(12345678), "12345678"}, {strings.NewReader("stream"), "stream"}, {nil, ""}} {
+		exchange := gocamel.NewExchange(context.Background())
+		exchange.SetBody(tc.body)
+		exchange.SetHeader("trace", []byte("abc"))
+		require.NoError(t, producer.Send(exchange))
+		record, err := (<-requests).Topics[0].Partitions[0].RecordSet.Records.ReadRecord()
+		require.NoError(t, err)
+		require.NotNil(t, record.Value, "a nil value would delete the key")
+		value, err := protocol.ReadAll(record.Value)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, string(value))
+		require.Len(t, record.Headers, 1)
+		assert.Equal(t, "abc", string(record.Headers[0].Value))
+	}
+
+	exchange := gocamel.NewExchange(context.Background())
+	exchange.SetBody(map[string]any{"a": 1})
+	assert.ErrorContains(t, producer.Send(exchange), "unsupported body type")
 }

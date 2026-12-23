@@ -173,14 +173,9 @@ func (p *OpenAIProducer) Send(exchange *gocamel.Exchange) error {
 	if rawBody == nil {
 		return fmt.Errorf("exchange body cannot be nil")
 	}
-	var prompt string
-	switch body := rawBody.(type) {
-	case string:
-		prompt = body
-	case []byte:
-		prompt = string(body)
-	default:
-		prompt = fmt.Sprintf("%v", body)
+	prompt, err := gocamel.PayloadBytes(rawBody)
+	if err != nil {
+		return fmt.Errorf("openai: %w", err)
 	}
 
 	reqCtx := exchange.Context
@@ -194,7 +189,7 @@ func (p *OpenAIProducer) Send(exchange *gocamel.Exchange) error {
 			Messages: []openai.ChatCompletionMessage{
 				{
 					Role:    openai.ChatMessageRoleUser,
-					Content: prompt,
+					Content: string(prompt),
 				},
 			},
 		},

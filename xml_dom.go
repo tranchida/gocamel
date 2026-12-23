@@ -145,7 +145,7 @@ func (n *xmlNode) documentElement() *xmlNode {
 // parseXMLDocument parses data into a document tree whose root node has type
 // xmlRootNode.
 func parseXMLDocument(data []byte) (*xmlNode, error) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := xml.NewDecoder(bytes.NewReader(trimUTF8BOM(data)))
 	dec.Strict = true
 
 	root := &xmlNode{typ: xmlRootNode}
@@ -165,6 +165,20 @@ func parseXMLDocument(data []byte) (*xmlNode, error) {
 		return nil
 	}
 
+	// Adjacent character data (text and CDATA sections) forms a single text
+	// node. It is accumulated in a builder: appending to the node's string would
+	// copy it for every section, which is quadratic on "<![CDATA[..]]>" repeated
+	// thousands of times.
+	var textNode *xmlNode
+	var text strings.Builder
+	endText := func() {
+		if textNode != nil {
+			textNode.data = text.String()
+			textNode = nil
+			text = strings.Builder{}
+		}
+	}
+
 	for {
 		line, _ := dec.InputPos()
 		tok, err := dec.RawToken()
@@ -177,6 +191,7 @@ func parseXMLDocument(data []byte) (*xmlNode, error) {
 		cur := stack[len(stack)-1]
 		switch t := tok.(type) {
 		case xml.StartElement:
+			endText()
 			if MaxXMLDepth > 0 && len(stack) > MaxXMLDepth {
 				return nil, fmt.Errorf("xml: document exceeds MaxXMLDepth (%d)", MaxXMLDepth)
 			}
@@ -238,6 +253,7 @@ func parseXMLDocument(data []byte) (*xmlNode, error) {
 			}
 			stack = append(stack, el)
 		case xml.EndElement:
+			endText()
 			if cur.typ != xmlElementNode || cur.prefix != t.Name.Space || cur.local != t.Name.Local {
 				return nil, fmt.Errorf("xml: line %d: unexpected end element </%s>", line, rawName(t.Name))
 			}
@@ -249,14 +265,15 @@ func parseXMLDocument(data []byte) (*xmlNode, error) {
 				}
 				continue
 			}
-			if n := len(cur.children); n > 0 && cur.children[n-1].typ == xmlTextNode {
-				cur.children[n-1].data += string(t)
-				continue
+			if textNode == nil {
+				textNode = &xmlNode{typ: xmlTextNode}
+				if err := addChild(cur, textNode); err != nil {
+					return nil, err
+				}
 			}
-			if err := addChild(cur, &xmlNode{typ: xmlTextNode, data: string(t)}); err != nil {
-				return nil, err
-			}
+			text.Write(t)
 		case xml.Comment:
+			endText()
 			if err := addChild(cur, &xmlNode{typ: xmlCommentNode, data: string(t)}); err != nil {
 				return nil, err
 			}
@@ -264,6 +281,7 @@ func parseXMLDocument(data []byte) (*xmlNode, error) {
 			if t.Target == "xml" {
 				continue
 			}
+			endText()
 			if err := addChild(cur, &xmlNode{typ: xmlPINode, local: t.Target, data: string(t.Inst)}); err != nil {
 				return nil, err
 			}

@@ -137,6 +137,9 @@ func (c *SMBComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 			return nil, fmt.Errorf("invalid moveFailed path: %w", err)
 		}
 	}
+	if err := gocamel.ValidateFileOptions(u); err != nil {
+		return nil, err
+	}
 	maxMessageSize := gocamel.ParseInt64Option(gocamel.GetConfigValue(u, "maxMessageSize"))
 	if maxMessageSize <= 0 {
 		maxMessageSize = gocamel.DefaultMaxBodySize
@@ -394,7 +397,10 @@ func (p *SMBProducer) getConn(ctx context.Context) (*smbConn, error) {
 		return p.endpoint.connect(ctx)
 	}
 	if p.sc != nil {
-		if _, err := p.sc.share.Stat("."); err == nil {
+		release := closeOnDone(ctx, p.sc.abort)
+		_, err := p.sc.share.Stat(".")
+		release()
+		if err == nil {
 			return p.sc, nil
 		}
 		p.sc.close()
@@ -415,7 +421,7 @@ func (p *SMBProducer) releaseConn(sc *smbConn) {
 }
 
 // Send sends the exchange content to the SMB share.
-func (p *SMBProducer) Send(exchange *gocamel.Exchange) error {
+func (p *SMBProducer) Send(exchange *gocamel.Exchange) (err error) {
 	if exchange == nil {
 		return fmt.Errorf("smb: exchange must not be nil")
 	}
@@ -438,7 +444,7 @@ func (p *SMBProducer) Send(exchange *gocamel.Exchange) error {
 		if !ok || name == nil {
 			return fmt.Errorf("no file name (CamelFileName) specified for SMB")
 		}
-		nameStr := fmt.Sprintf("%v", name)
+		nameStr := gocamel.FormatValue(name)
 		if containsControlChar(nameStr) {
 			return fmt.Errorf("smb: invalid CamelFileName: contains control character")
 		}
@@ -468,7 +474,6 @@ func (p *SMBProducer) Send(exchange *gocamel.Exchange) error {
 	smbPath := strings.ReplaceAll(posixPath, "/", "\\")
 
 	var body []byte
-	var err error
 	switch b := exchange.GetIn().GetBody().(type) {
 	case []byte:
 		body = b
@@ -478,15 +483,29 @@ func (p *SMBProducer) Send(exchange *gocamel.Exchange) error {
 		if body, err = gocamel.ReadLimited(b, p.endpoint.maxMessageSize); err != nil {
 			return fmt.Errorf("error reading body: %w", err)
 		}
+	case nil:
+		return fmt.Errorf("unsupported body type for SMB: %T", b)
 	default:
-		return fmt.Errorf("unsupported body type for SMB: %T", exchange.GetIn().GetBody())
+		if body, err = gocamel.PayloadBytes(b); err != nil {
+			return fmt.Errorf("smb: %w", err)
+		}
 	}
 
+	// A cancelled exchange closes the connection, which reports an unrelated
+	// network error.
+	defer func() {
+		if err != nil && ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+	}()
 	sc, err := p.getConn(ctx)
 	if err != nil {
 		return err
 	}
 	defer p.releaseConn(sc)
+	// The SMB library has no timeout once connected: without this, a server
+	// that stops answering would block the route and Stop forever.
+	defer closeOnDone(ctx, sc.abort)()
 
 	if posixDir != "." && posixDir != "/" && posixDir != "" {
 		smbDir := strings.ReplaceAll(posixDir, "/", "\\")
@@ -538,6 +557,57 @@ func (p *SMBProducer) Send(exchange *gocamel.Exchange) error {
 // Consumer
 // ---------------------------------------------------------------------------
 
+// pollPhase tells what the polling goroutine is doing, which decides what
+// stopping the consumer does to its connection.
+type pollPhase int
+
+const (
+	// phaseIdle: connecting, listing, waiting. There is nothing to undo on the
+	// server, so the connection is closed at once.
+	phaseIdle pollPhase = iota
+	// phaseRouting: the route is processing a file. The connection is left
+	// open: closing it would prevent the file from being deleted, moved or
+	// unlocked once processed, and it would be consumed again after a restart.
+	phaseRouting
+	// phaseFile: locking, deleting, moving or unlocking a file. The connection
+	// is given stopGrace to finish.
+	phaseFile
+)
+
+// stopGrace bounds the network operations that end the processing of a file
+// after the consumer has been stopped.
+const stopGrace = 5 * time.Second
+
+// closeOnDone calls closeFn if ctx is done before the returned function is
+// called. The returned function waits for a call in progress.
+func closeOnDone(ctx context.Context, closeFn func()) (release func()) {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		closeFn()
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
+}
+
+// relativeName returns the path of a consumed file relative to the endpoint
+// directory, with forward slashes: the value of CamelFileName.
+func relativeName(root, file string) string {
+	root = path.Clean("/" + strings.ReplaceAll(root, "\\", "/"))
+	file = path.Clean("/" + strings.ReplaceAll(file, "\\", "/"))
+	return strings.TrimPrefix(strings.TrimPrefix(file, root), "/")
+}
+
+// moveTarget returns the directory where a consumed file is moved: the
+// subdirectory of dir that matches the one it was in, or files with the same
+// name in two directories would overwrite each other.
+func moveTarget(dir, name string) string {
+	return path.Join(strings.ReplaceAll(dir, "\\", "/"), path.Dir(name))
+}
+
 // SMBConsumer represents an SMB consumer.
 type SMBConsumer struct {
 	endpoint  *SMBEndpoint
@@ -557,6 +627,7 @@ type SMBConsumer struct {
 	// operation. Guarded by mu.
 	active    *smbConn
 	activeRaw net.Conn
+	phase     pollPhase // set by the polling goroutine; guarded by mu
 	wg        sync.WaitGroup
 }
 
@@ -585,18 +656,15 @@ func (c *SMBConsumer) releaseTransition() {
 	c.mu.Unlock()
 }
 
-func (c *SMBConsumer) closeActiveConns() {
-	c.detachAndCloseConns(false)
+// limitConns gives stopGrace to the network operations. c.mu must be held.
+func (c *SMBConsumer) limitConns() {
+	if c.activeRaw != nil {
+		_ = c.activeRaw.SetDeadline(time.Now().Add(stopGrace))
+	}
 }
 
-func (c *SMBConsumer) detachAndCloseConns(markStopping bool) {
+func (c *SMBConsumer) closeConns() {
 	c.mu.Lock()
-	var cancel context.CancelFunc
-	if markStopping {
-		c.stopping = true
-		cancel = c.cancel
-		c.cancel = nil
-	}
 	sc := c.sc
 	active := c.active
 	activeRaw := c.activeRaw
@@ -605,12 +673,6 @@ func (c *SMBConsumer) detachAndCloseConns(markStopping bool) {
 	c.activeRaw = nil
 	c.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
-
-	// Abort transports before waiting so a poll blocked in a network read
-	// is unblocked instead of keeping Stop (and route shutdown) stuck.
 	if activeRaw != nil {
 		_ = activeRaw.Close()
 	}
@@ -665,8 +727,11 @@ func (c *SMBConsumer) Start(ctx context.Context) error {
 }
 
 func (c *SMBConsumer) poll(ctx context.Context) {
-	stopWatch := context.AfterFunc(ctx, c.closeActiveConns)
-	defer stopWatch()
+	release := closeOnDone(ctx, c.interrupt)
+	defer func() {
+		release()
+		c.closeConns()
+	}()
 
 	delay := c.opts.Delay
 	if delay <= 0 {
@@ -789,7 +854,6 @@ func (c *SMBConsumer) releaseConn(sc *smbConn) {
 }
 
 type smbFile struct {
-	name string
 	path string
 }
 
@@ -848,7 +912,7 @@ func (c *SMBConsumer) listSMBFiles(ctx context.Context, share smbShare, dirPath 
 			continue
 		}
 		if gocamel.MatchFileName(entryName, c.opts.Include, c.opts.Exclude) {
-			result = append(result, smbFile{name: entryName, path: entryPath})
+			result = append(result, smbFile{path: entryPath})
 		}
 	}
 	return result
@@ -857,6 +921,7 @@ func (c *SMBConsumer) listSMBFiles(ctx context.Context, share smbShare, dirPath 
 type smbSynchronization struct {
 	share      smbShare
 	path       string
+	name       string // path relative to the endpoint directory
 	lockPath   string
 	markerPath string
 	noop       bool
@@ -868,6 +933,14 @@ type smbSynchronization struct {
 func (s *smbSynchronization) cleanupLock() {
 	if s.markerPath != "" {
 		_ = s.share.Remove(s.markerPath)
+	}
+}
+
+// release unlocks a file that has not been processed.
+func (s *smbSynchronization) release() {
+	s.cleanupLock()
+	if s.lockPath != "" {
+		_ = s.share.Rename(s.lockPath, s.path)
 	}
 }
 
@@ -885,7 +958,7 @@ func (s *smbSynchronization) OnComplete(exchange *gocamel.Exchange) {
 		return
 	}
 	if s.move != "" {
-		moveSMBFile(s.share, effectivePath, s.move)
+		moveSMBFile(s.share, effectivePath, moveTarget(s.move, s.name))
 	} else if s.delete {
 		if err := s.share.Remove(effectivePath); err != nil {
 			gocamel.LogError("SMB file deletion error", "file", effectivePath, "error", err)
@@ -908,9 +981,37 @@ func (s *smbSynchronization) OnFailure(exchange *gocamel.Exchange) {
 	}
 
 	if !s.noop && s.moveFailed != "" {
-		moveSMBFile(s.share, effectivePath, s.moveFailed)
+		moveSMBFile(s.share, effectivePath, moveTarget(s.moveFailed, s.name))
 	} else if s.lockPath != "" {
 		_ = s.share.Rename(s.lockPath, s.path)
+	}
+}
+
+// enter records what the polling goroutine is about to do and reports whether
+// the consumer is still running. It refuses to start routing a file otherwise.
+func (c *SMBConsumer) enter(ctx context.Context, phase pollPhase) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	running := ctx.Err() == nil
+	if running || phase != phaseRouting {
+		c.phase = phase
+	}
+	if !running && phase == phaseFile {
+		c.limitConns()
+	}
+	return running
+}
+
+// interrupt unblocks the polling goroutine once its context is done.
+func (c *SMBConsumer) interrupt() {
+	c.mu.Lock()
+	phase := c.phase
+	if phase == phaseFile {
+		c.limitConns()
+	}
+	c.mu.Unlock()
+	if phase == phaseIdle {
+		c.closeConns()
 	}
 }
 
@@ -935,9 +1036,10 @@ func (c *SMBConsumer) doPoll(ctx context.Context) {
 
 	files := c.listSMBFiles(ctx, sc.share, rootPath)
 
+	defer c.enter(ctx, phaseIdle)
 	count := 0
 	for _, f := range files {
-		if ctx.Err() != nil {
+		if !c.enter(ctx, phaseIdle) {
 			return
 		}
 		if c.opts.MaxMessagesPerPoll > 0 && count >= c.opts.MaxMessagesPerPoll {
@@ -966,6 +1068,9 @@ func (c *SMBConsumer) doPoll(ctx context.Context) {
 			}
 
 		case gocamel.ReadLockRename:
+			if !c.enter(ctx, phaseFile) {
+				return
+			}
 			targetLockPath := f.path + ".camelExclusiveReadLock"
 			if err := sc.share.Rename(f.path, targetLockPath); err != nil {
 				gocamel.LogWarn("could not acquire SMB rename read lock; skipping", "file", f.path, "error", err)
@@ -974,6 +1079,9 @@ func (c *SMBConsumer) doPoll(ctx context.Context) {
 			lockPath = targetLockPath
 
 		case gocamel.ReadLockMarkerFile:
+			if !c.enter(ctx, phaseFile) {
+				return
+			}
 			targetMarkerPath := f.path + ".camelLock"
 			mf, err := sc.share.OpenFile(targetMarkerPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 			if err != nil {
@@ -990,6 +1098,17 @@ func (c *SMBConsumer) doPoll(ctx context.Context) {
 			markerPath = targetMarkerPath
 		}
 
+		lock := &smbSynchronization{
+			share:      sc.share,
+			path:       f.path,
+			name:       relativeName(rootPath, f.path),
+			lockPath:   lockPath,
+			markerPath: markerPath,
+			noop:       c.opts.Noop,
+			delete:     c.opts.Delete,
+			move:       c.opts.Move,
+			moveFailed: c.opts.MoveFailed,
+		}
 		readPath := f.path
 		if lockPath != "" {
 			readPath = lockPath
@@ -998,44 +1117,31 @@ func (c *SMBConsumer) doPoll(ctx context.Context) {
 		file, err := sc.share.Open(readPath)
 		if err != nil {
 			gocamel.LogError("SMB file open error", "file", readPath, "error", err)
-			if markerPath != "" {
-				_ = sc.share.Remove(markerPath)
-			}
-			if lockPath != "" {
-				_ = sc.share.Rename(lockPath, f.path)
-			}
+			lock.release()
 			continue
 		}
 		content, err := gocamel.ReadLimited(file, c.endpoint.maxMessageSize)
 		_ = file.Close()
 		if err != nil {
 			gocamel.LogError("SMB file read error", "file", readPath, "error", err)
-			if markerPath != "" {
-				_ = sc.share.Remove(markerPath)
-			}
-			if lockPath != "" {
-				_ = sc.share.Rename(lockPath, f.path)
-			}
+			lock.release()
 			continue
 		}
 
 		exchange := gocamel.NewExchange(ctx)
 		exchange.SetBody(content)
-		exchange.SetHeader(gocamel.CamelFileName, f.name)
+		exchange.SetHeader(gocamel.CamelFileName, relativeName(rootPath, f.path))
 		exchange.SetHeader(gocamel.CamelFilePath, f.path)
 
-		exchange.AddSynchronization(&smbSynchronization{
-			share:      sc.share,
-			path:       f.path,
-			lockPath:   lockPath,
-			markerPath: markerPath,
-			noop:       c.opts.Noop,
-			delete:     c.opts.Delete,
-			move:       c.opts.Move,
-			moveFailed: c.opts.MoveFailed,
-		})
+		exchange.AddSynchronization(lock)
 
-		_ = gocamel.CompleteExchange(exchange, gocamel.ProcessSafely(c.processor, exchange))
+		if !c.enter(ctx, phaseRouting) {
+			lock.release()
+			return
+		}
+		err = gocamel.ProcessSafely(c.processor, exchange)
+		c.enter(ctx, phaseFile)
+		_ = gocamel.CompleteExchange(exchange, err)
 		count++
 	}
 }
@@ -1044,8 +1150,15 @@ func (c *SMBConsumer) Stop() error {
 	c.acquireTransition()
 	defer c.releaseTransition()
 
-	c.detachAndCloseConns(true)
+	c.mu.Lock()
+	c.stopping = true
+	cancel := c.cancel
+	c.cancel = nil
+	c.mu.Unlock()
 
+	if cancel != nil {
+		cancel() // interrupts the poll in progress
+	}
 	c.wg.Wait()
 
 	c.mu.Lock()

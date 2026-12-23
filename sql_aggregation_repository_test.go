@@ -3,6 +3,7 @@ package gocamel
 import (
 	"context"
 	"database/sql"
+	"github.com/stretchr/testify/require"
 	"testing"
 	"time"
 
@@ -78,4 +79,56 @@ func TestSQLAggregationRepository_AddGetRemove(t *testing.T) {
 	exchange, err = repo.Get(ctx, "key1")
 	assert.NoError(t, err)
 	assert.Nil(t, exchange)
+}
+
+func TestSQLAggregationRepository_PreservesBytesAndLargeIntegers(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	repo := NewSQLAggregationRepository(db, SQLAggregationOptions{TableName: "agg"})
+	ctx := context.Background()
+	require.NoError(t, repo.InitDB(ctx))
+
+	payload := []byte{'a', 0x00, 0xff}
+	ex := NewExchange(ctx)
+	ex.GetIn().SetBody(payload)
+	ex.GetIn().SetHeader("signature", []byte("sig"))
+	ex.GetIn().SetHeader("text", "c2ln")
+	ex.GetIn().SetHeader("id", int64(9007199254740993))
+	ex.SetProperty("raw", []byte{1, 2})
+	ex.SetProperty(CamelAggregatorSize, 2)
+	require.NoError(t, repo.Add(ctx, "k", ex))
+
+	got, err := repo.Get(ctx, "k")
+	require.NoError(t, err)
+	assert.Equal(t, payload, got.GetIn().GetBody())
+	header, _ := got.GetIn().GetHeader("signature")
+	assert.Equal(t, []byte("sig"), header)
+	header, _ = got.GetIn().GetHeader("text")
+	assert.Equal(t, "c2ln", header, "a string header is not decoded")
+	id, ok := got.GetIn().GetHeaderAsInt("id")
+	assert.True(t, ok)
+	assert.Equal(t, 9007199254740993, id)
+	raw, _ := got.GetProperty("raw")
+	assert.Equal(t, []byte{1, 2}, raw)
+	size, ok := got.GetPropertyAsInt(CamelAggregatorSize)
+	assert.True(t, ok)
+	assert.Equal(t, 2, size)
+
+	// A []byte(nil) body is stored as null.
+	ex.GetIn().SetBody([]byte(nil))
+	require.NoError(t, repo.Add(ctx, "k", ex))
+	got, err = repo.Get(ctx, "k")
+	require.NoError(t, err)
+	assert.Nil(t, got.GetIn().GetBody())
+
+	// Rows written by earlier versions have no "binary" list.
+	_, err = db.Exec(`REPLACE INTO agg (correlation_key, exchange_data) VALUES ('old', '{"body":"YWJj","headers":{"n":1},"properties":null}')`)
+	require.NoError(t, err)
+	got, err = repo.Get(ctx, "old")
+	require.NoError(t, err)
+	assert.Equal(t, "YWJj", got.GetIn().GetBody())
+	n, _ := got.GetIn().GetHeader("n")
+	assert.Equal(t, float64(1), n)
 }

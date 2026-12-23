@@ -594,3 +594,39 @@ func TestOllama_HierarchicalURIAndThinkValidationAndCloudBlocksRedirectAndTrunca
 		_ = pDirect.Stop()
 	})
 }
+
+// The system option was used by the generate mode only.
+func TestOllamaProducer_Chat_SystemFromURI(t *testing.T) {
+	stub := newStubServer(t, http.StatusOK, `{"model":"m","message":{"role":"assistant","content":"ok"},"done":true}`)
+	systemSent := func(options string, header string) []any {
+		p := producerForTest(t, "ollama:chat?model=m&host="+stub.URL+options)
+		require.NoError(t, p.Start(context.Background()))
+		ex := gocamel.NewExchange(context.Background())
+		ex.SetBody("hi")
+		if header != "" {
+			ex.SetHeader("OllamaSystem", header)
+		}
+		require.NoError(t, p.Send(ex))
+		var got struct{ Messages []any }
+		require.NoError(t, json.Unmarshal(stub.body(), &got))
+		return got.Messages
+	}
+	message := func(role, content string) any { return map[string]any{"role": role, "content": content} }
+
+	assert.Equal(t, []any{message("system", "be polite"), message("user", "hi")}, systemSent("&system=be+polite", ""))
+	assert.Equal(t, []any{message("system", "be polite"), message("user", "hi")}, systemSent("&system=be+polite", "ignored"))
+	assert.Equal(t, []any{message("system", "be brief"), message("user", "hi")}, systemSent("&system=be+polite&allowHeaderOverride=true", "be brief"))
+	assert.Equal(t, []any{message("user", "hi")}, systemSent("", ""))
+}
+
+func TestOllamaProducer_RejectsUnsupportedBody(t *testing.T) {
+	stub := newStubServer(t, http.StatusOK, `{}`)
+	for _, mode := range []string{"chat", "generate", "embed"} {
+		p := producerForTest(t, "ollama:"+mode+"?model=m&host="+stub.URL)
+		require.NoError(t, p.Start(context.Background()))
+		ex := gocamel.NewExchange(context.Background())
+		ex.SetBody(map[string]any{"a": 1})
+		assert.ErrorContains(t, p.Send(ex), "unsupported body type", mode)
+	}
+	assert.Empty(t, stub.body())
+}

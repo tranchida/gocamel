@@ -48,6 +48,9 @@ func (c *SFTPComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 			return nil, fmt.Errorf("invalid moveFailed path: %w", err)
 		}
 	}
+	if err := gocamel.ValidateFileOptions(u); err != nil {
+		return nil, err
+	}
 	maxMessageSize := gocamel.ParseInt64Option(gocamel.GetConfigValue(u, "maxMessageSize"))
 	if maxMessageSize <= 0 {
 		maxMessageSize = gocamel.DefaultMaxBodySize
@@ -311,7 +314,10 @@ func (p *SFTPProducer) getClients(ctx context.Context) (*ssh.Client, *sftp.Clien
 		return p.endpoint.connect(ctx)
 	}
 	if p.sftpClient != nil {
-		if _, err := p.sftpClient.Getwd(); err == nil {
+		release := closeOnDone(ctx, func() { _ = p.rawConn.Close() })
+		_, err := p.sftpClient.Getwd()
+		release()
+		if err == nil {
 			return p.sshClient, p.sftpClient, p.rawConn, nil
 		}
 		closeSFTPBundle(p.sshClient, p.sftpClient, p.rawConn)
@@ -364,7 +370,7 @@ func isSFTPOpUnsupported(err error) bool {
 }
 
 // Send sends the exchange content to the SFTP server.
-func (p *SFTPProducer) Send(exchange *gocamel.Exchange) error {
+func (p *SFTPProducer) Send(exchange *gocamel.Exchange) (err error) {
 	if exchange == nil {
 		return fmt.Errorf("sftp: exchange must not be nil")
 	}
@@ -383,7 +389,7 @@ func (p *SFTPProducer) Send(exchange *gocamel.Exchange) error {
 	remotePath := p.endpoint.url.Path
 	if remotePath == "" || remotePath == "/" {
 		if name, ok := exchange.GetIn().GetHeader(gocamel.CamelFileName); ok && name != nil {
-			nameStr := fmt.Sprintf("%v", name)
+			nameStr := gocamel.FormatValue(name)
 			if cleanName := path.Clean(strings.ReplaceAll(nameStr, "\\", "/")); cleanName == "." || cleanName == "/" || cleanName == "" {
 				return fmt.Errorf("sftp: invalid CamelFileName: %q", nameStr)
 			}
@@ -397,7 +403,7 @@ func (p *SFTPProducer) Send(exchange *gocamel.Exchange) error {
 		}
 	} else if strings.HasSuffix(remotePath, "/") {
 		if name, ok := exchange.GetIn().GetHeader(gocamel.CamelFileName); ok && name != nil {
-			nameStr := fmt.Sprintf("%v", name)
+			nameStr := gocamel.FormatValue(name)
 			if cleanName := path.Clean(strings.ReplaceAll(nameStr, "\\", "/")); cleanName == "." || cleanName == "/" || cleanName == "" {
 				return fmt.Errorf("sftp: invalid CamelFileName: %q", nameStr)
 			}
@@ -422,19 +428,32 @@ func (p *SFTPProducer) Send(exchange *gocamel.Exchange) error {
 	case string:
 		body = []byte(b)
 	case io.Reader:
-		var err error
 		if body, err = gocamel.ReadLimited(b, p.endpoint.maxMessageSize); err != nil {
 			return fmt.Errorf("error reading body: %w", err)
 		}
+	case nil:
+		return fmt.Errorf("unsupported body type for SFTP: %T", b)
 	default:
-		return fmt.Errorf("unsupported body type for SFTP: %T", exchange.GetIn().GetBody())
+		if body, err = gocamel.PayloadBytes(b); err != nil {
+			return fmt.Errorf("sftp: %w", err)
+		}
 	}
 
+	// A cancelled exchange closes the connection, which reports an unrelated
+	// network error.
+	defer func() {
+		if err != nil && ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+	}()
 	sshClient, sftpClient, rawConn, err := p.getClients(ctx)
 	if err != nil {
 		return err
 	}
 	defer p.releaseClients(sshClient, sftpClient, rawConn)
+	// The SFTP library has no timeout once connected: without this, a server
+	// that stops answering would block the route and Stop forever.
+	defer closeOnDone(ctx, func() { _ = rawConn.Close() })()
 
 	if dir := path.Dir(remotePath); dir != "." && dir != "/" {
 		_ = sftpClient.MkdirAll(dir) // ignore the error if the directory exists
@@ -489,6 +508,57 @@ func (p *SFTPProducer) Send(exchange *gocamel.Exchange) error {
 // Consumer
 // ---------------------------------------------------------------------------
 
+// pollPhase tells what the polling goroutine is doing, which decides what
+// stopping the consumer does to its connection.
+type pollPhase int
+
+const (
+	// phaseIdle: connecting, listing, waiting. There is nothing to undo on the
+	// server, so the connection is closed at once.
+	phaseIdle pollPhase = iota
+	// phaseRouting: the route is processing a file. The connection is left
+	// open: closing it would prevent the file from being deleted, moved or
+	// unlocked once processed, and it would be consumed again after a restart.
+	phaseRouting
+	// phaseFile: locking, deleting, moving or unlocking a file. The connection
+	// is given stopGrace to finish.
+	phaseFile
+)
+
+// stopGrace bounds the network operations that end the processing of a file
+// after the consumer has been stopped.
+const stopGrace = 5 * time.Second
+
+// closeOnDone calls closeFn if ctx is done before the returned function is
+// called. The returned function waits for a call in progress.
+func closeOnDone(ctx context.Context, closeFn func()) (release func()) {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		closeFn()
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
+}
+
+// relativeName returns the path of a consumed file relative to the endpoint
+// directory, with forward slashes: the value of CamelFileName.
+func relativeName(root, file string) string {
+	root = path.Clean("/" + strings.ReplaceAll(root, "\\", "/"))
+	file = path.Clean("/" + strings.ReplaceAll(file, "\\", "/"))
+	return strings.TrimPrefix(strings.TrimPrefix(file, root), "/")
+}
+
+// moveTarget returns the directory where a consumed file is moved: the
+// subdirectory of dir that matches the one it was in, or files with the same
+// name in two directories would overwrite each other.
+func moveTarget(dir, name string) string {
+	return path.Join(strings.ReplaceAll(dir, "\\", "/"), path.Dir(name))
+}
+
 // SFTPConsumer represents an SFTP consumer
 type SFTPConsumer struct {
 	endpoint  *SFTPEndpoint
@@ -511,6 +581,7 @@ type SFTPConsumer struct {
 	activeSSH  *ssh.Client
 	activeSFTP *sftp.Client
 	activeRaw  net.Conn
+	phase      pollPhase // set by the polling goroutine; guarded by mu
 	wg         sync.WaitGroup
 }
 
@@ -551,18 +622,15 @@ func closeSFTPBundle(sshClient *ssh.Client, sftpClient *sftp.Client, rawConn net
 	}
 }
 
-func (c *SFTPConsumer) closeActiveConns() {
-	c.detachAndCloseConns(false)
+// limitConns gives stopGrace to the network operations. c.mu must be held.
+func (c *SFTPConsumer) limitConns() {
+	if c.activeRaw != nil {
+		_ = c.activeRaw.SetDeadline(time.Now().Add(stopGrace))
+	}
 }
 
-func (c *SFTPConsumer) detachAndCloseConns(markStopping bool) {
+func (c *SFTPConsumer) closeConns() {
 	c.mu.Lock()
-	var cancel context.CancelFunc
-	if markStopping {
-		c.stopping = true
-		cancel = c.cancel
-		c.cancel = nil
-	}
 	sshClient := c.sshClient
 	sftpClient := c.sftpClient
 	rawConn := c.rawConn
@@ -577,12 +645,7 @@ func (c *SFTPConsumer) detachAndCloseConns(markStopping bool) {
 	c.activeRaw = nil
 	c.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
-
-	// Close the transports before waiting so a poll blocked in a network read
-	// is unblocked instead of keeping Stop (and the route shutdown) stuck.
+	// Close the transports first: closing a client waits for the server.
 	if activeRaw != nil {
 		_ = activeRaw.Close()
 	}
@@ -646,8 +709,11 @@ func (c *SFTPConsumer) Start(ctx context.Context) error {
 }
 
 func (c *SFTPConsumer) poll(ctx context.Context) {
-	stopWatch := context.AfterFunc(ctx, c.closeActiveConns)
-	defer stopWatch()
+	release := closeOnDone(ctx, c.interrupt)
+	defer func() {
+		release()
+		c.closeConns()
+	}()
 
 	delay := c.opts.Delay
 	if delay <= 0 {
@@ -780,6 +846,7 @@ func (c *SFTPConsumer) releaseClients(sshClient *ssh.Client, sftpClient *sftp.Cl
 type sftpSynchronization struct {
 	client     *sftp.Client
 	path       string
+	name       string // path relative to the endpoint directory
 	lockPath   string
 	markerPath string
 	noop       bool
@@ -791,6 +858,14 @@ type sftpSynchronization struct {
 func (s *sftpSynchronization) cleanupLock() {
 	if s.markerPath != "" {
 		_ = s.client.Remove(s.markerPath)
+	}
+}
+
+// release unlocks a file that has not been processed.
+func (s *sftpSynchronization) release() {
+	s.cleanupLock()
+	if s.lockPath != "" {
+		_ = s.client.Rename(s.lockPath, s.path)
 	}
 }
 
@@ -808,7 +883,7 @@ func (s *sftpSynchronization) OnComplete(exchange *gocamel.Exchange) {
 		return
 	}
 	if s.move != "" {
-		moveSFTPFile(s.client, effectivePath, s.move)
+		moveSFTPFile(s.client, effectivePath, moveTarget(s.move, s.name))
 	} else if s.delete {
 		if err := s.client.Remove(effectivePath); err != nil {
 			gocamel.LogError("SFTP file deletion error", "file", effectivePath, "error", err)
@@ -831,7 +906,7 @@ func (s *sftpSynchronization) OnFailure(exchange *gocamel.Exchange) {
 	}
 
 	if !s.noop && s.moveFailed != "" {
-		moveSFTPFile(s.client, effectivePath, s.moveFailed)
+		moveSFTPFile(s.client, effectivePath, moveTarget(s.moveFailed, s.name))
 	} else if s.lockPath != "" {
 		_ = s.client.Rename(s.lockPath, s.path)
 	}
@@ -847,6 +922,34 @@ func isExcludedMoveDir(fullPath, moveDir string) bool {
 		return false
 	}
 	return normFull == normMove || strings.HasPrefix(normFull, normMove+"/")
+}
+
+// enter records what the polling goroutine is about to do and reports whether
+// the consumer is still running. It refuses to start routing a file otherwise.
+func (c *SFTPConsumer) enter(ctx context.Context, phase pollPhase) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	running := ctx.Err() == nil
+	if running || phase != phaseRouting {
+		c.phase = phase
+	}
+	if !running && phase == phaseFile {
+		c.limitConns()
+	}
+	return running
+}
+
+// interrupt unblocks the polling goroutine once its context is done.
+func (c *SFTPConsumer) interrupt() {
+	c.mu.Lock()
+	phase := c.phase
+	if phase == phaseFile {
+		c.limitConns()
+	}
+	c.mu.Unlock()
+	if phase == phaseIdle {
+		c.closeConns()
+	}
 }
 
 func (c *SFTPConsumer) doPoll(ctx context.Context) {
@@ -869,7 +972,6 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 	}
 
 	type sftpFile struct {
-		name string
 		path string
 	}
 	var files []sftpFile
@@ -905,7 +1007,7 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 				continue
 			}
 			if gocamel.MatchFileName(name, c.opts.Include, c.opts.Exclude) {
-				files = append(files, sftpFile{name: name, path: walker.Path()})
+				files = append(files, sftpFile{path: walker.Path()})
 			}
 		}
 	} else {
@@ -935,16 +1037,14 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 			if !gocamel.MatchFileName(entryName, c.opts.Include, c.opts.Exclude) {
 				continue
 			}
-			files = append(files, sftpFile{
-				name: entryName,
-				path: path.Join(rootPath, entryName),
-			})
+			files = append(files, sftpFile{path: path.Join(rootPath, entryName)})
 		}
 	}
 
+	defer c.enter(ctx, phaseIdle)
 	count := 0
 	for _, f := range files {
-		if ctx.Err() != nil {
+		if !c.enter(ctx, phaseIdle) {
 			return
 		}
 		if c.opts.MaxMessagesPerPoll > 0 && count >= c.opts.MaxMessagesPerPoll {
@@ -973,6 +1073,9 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 			}
 
 		case gocamel.ReadLockRename:
+			if !c.enter(ctx, phaseFile) {
+				return
+			}
 			targetLockPath := f.path + ".camelExclusiveReadLock"
 			if err := sftpClient.Rename(f.path, targetLockPath); err != nil {
 				gocamel.LogWarn("could not acquire SFTP rename read lock; skipping", "file", f.path, "error", err)
@@ -981,6 +1084,9 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 			lockPath = targetLockPath
 
 		case gocamel.ReadLockMarkerFile:
+			if !c.enter(ctx, phaseFile) {
+				return
+			}
 			targetMarkerPath := f.path + ".camelLock"
 			mf, err := sftpClient.OpenFile(targetMarkerPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 			if err != nil {
@@ -997,6 +1103,17 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 			markerPath = targetMarkerPath
 		}
 
+		lock := &sftpSynchronization{
+			client:     sftpClient,
+			path:       f.path,
+			name:       relativeName(rootPath, f.path),
+			lockPath:   lockPath,
+			markerPath: markerPath,
+			noop:       c.opts.Noop,
+			delete:     c.opts.Delete,
+			move:       c.opts.Move,
+			moveFailed: c.opts.MoveFailed,
+		}
 		readPath := f.path
 		if lockPath != "" {
 			readPath = lockPath
@@ -1005,44 +1122,31 @@ func (c *SFTPConsumer) doPoll(ctx context.Context) {
 		file, err := sftpClient.Open(readPath)
 		if err != nil {
 			gocamel.LogError("SFTP file open error", "file", readPath, "error", err)
-			if markerPath != "" {
-				_ = sftpClient.Remove(markerPath)
-			}
-			if lockPath != "" {
-				_ = sftpClient.Rename(lockPath, f.path)
-			}
+			lock.release()
 			continue
 		}
 		content, err := gocamel.ReadLimited(file, c.endpoint.maxMessageSize)
 		_ = file.Close()
 		if err != nil {
 			gocamel.LogError("SFTP file read error", "file", readPath, "error", err)
-			if markerPath != "" {
-				_ = sftpClient.Remove(markerPath)
-			}
-			if lockPath != "" {
-				_ = sftpClient.Rename(lockPath, f.path)
-			}
+			lock.release()
 			continue
 		}
 
 		exchange := gocamel.NewExchange(ctx)
 		exchange.SetBody(content)
-		exchange.SetHeader(gocamel.CamelFileName, f.name)
+		exchange.SetHeader(gocamel.CamelFileName, relativeName(rootPath, f.path))
 		exchange.SetHeader(gocamel.CamelFilePath, f.path)
 
-		exchange.AddSynchronization(&sftpSynchronization{
-			client:     sftpClient,
-			path:       f.path,
-			lockPath:   lockPath,
-			markerPath: markerPath,
-			noop:       c.opts.Noop,
-			delete:     c.opts.Delete,
-			move:       c.opts.Move,
-			moveFailed: c.opts.MoveFailed,
-		})
+		exchange.AddSynchronization(lock)
 
-		_ = gocamel.CompleteExchange(exchange, gocamel.ProcessSafely(c.processor, exchange))
+		if !c.enter(ctx, phaseRouting) {
+			lock.release()
+			return
+		}
+		err = gocamel.ProcessSafely(c.processor, exchange)
+		c.enter(ctx, phaseFile)
+		_ = gocamel.CompleteExchange(exchange, err)
 		count++
 	}
 }
@@ -1051,8 +1155,15 @@ func (c *SFTPConsumer) Stop() error {
 	c.acquireTransition()
 	defer c.releaseTransition()
 
-	c.detachAndCloseConns(true)
+	c.mu.Lock()
+	c.stopping = true
+	cancel := c.cancel
+	c.cancel = nil
+	c.mu.Unlock()
 
+	if cancel != nil {
+		cancel() // interrupts the poll in progress
+	}
 	c.wg.Wait()
 
 	c.mu.Lock()

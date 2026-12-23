@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,7 +10,6 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -384,4 +384,31 @@ func TestRedisProducer_GetMissClearsInBody(t *testing.T) {
 	assert.Nil(t, ex2.GetIn().GetBody(), "In.Body must be cleared on redis.Nil")
 	assert.Nil(t, ex2.GetOut().GetBody(), "Out.Body must be cleared on redis.Nil")
 	assert.Nil(t, ex2.GetResponse().GetBody(), "GetResponse().GetBody() must be nil even when Out has headers")
+}
+
+func TestRedisProducer_BodyConversion(t *testing.T) {
+	s := miniredis.RunT(t)
+	send := func(command string, body any) error {
+		ep, err := NewRedisComponent().CreateEndpoint("redis://" + s.Addr() + "?key=k&command=" + command)
+		require.NoError(t, err)
+		producer, err := ep.CreateProducer()
+		require.NoError(t, err)
+		require.NoError(t, producer.Start(context.Background()))
+		defer func() { _ = producer.Stop() }()
+		ex := gocamel.NewExchange(context.Background())
+		ex.SetBody(body)
+		return producer.Send(ex)
+	}
+
+	for want, body := range map[string]any{"text": []byte("text"), "42": 42, "reader": strings.NewReader("reader"), "": nil} {
+		require.NoError(t, send("SET", body))
+		s.CheckGet(t, "k", want)
+	}
+	require.NoError(t, send("SET", "kept"))
+	unsupported := map[string]any{"a": 1}
+	assert.ErrorContains(t, send("SET", unsupported), "unsupported body type")
+	assert.ErrorContains(t, send("PUBLISH", unsupported), "unsupported body type")
+	s.CheckGet(t, "k", "kept")
+	assert.NoError(t, send("GET", unsupported), "GET does not use the body")
+	assert.NoError(t, send("DEL", unsupported), "DEL does not use the body")
 }

@@ -851,7 +851,7 @@ func (c *WebexConsumer) stopCore(fromWatcher bool, expectedGen uint64) (chan str
 }
 
 func (c *WebexConsumer) handleMessage(msg messagehandler.DecryptedMessage) {
-	if c.endpoint.ignoreEmptyMessages && strings.TrimSpace(msg.Text) == "" {
+	if c.endpoint.ignoreEmptyMessages && strings.TrimSpace(msg.Text) == "" && len(msg.Files) == 0 {
 		return
 	}
 	if !c.endpoint.access.allowed(msg.PersonEmail) {
@@ -957,15 +957,11 @@ func renderMessageBody(body any) (string, error) {
 	if body == nil {
 		return "", fmt.Errorf("webex: message body cannot be nil")
 	}
-	var text string
-	switch v := body.(type) {
-	case string:
-		text = v
-	case []byte:
-		text = string(v)
-	default:
-		text = fmt.Sprintf("%v", v)
+	data, err := gocamel.PayloadBytes(body)
+	if err != nil {
+		return "", fmt.Errorf("webex: %w", err)
 	}
+	text := string(data)
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("webex: message body cannot be empty")
 	}

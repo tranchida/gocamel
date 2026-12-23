@@ -276,38 +276,21 @@ func TestParseDurationMs(t *testing.T) {
 	assert.Equal(t, defaultVal, parseDurationMs("invalid", defaultVal))
 }
 
-func TestExtractBody(t *testing.T) {
-	tests := []struct {
-		name     string
-		body     interface{}
-		expected []byte
-	}{
-		{"string", "hello", []byte("hello")},
-		{"bytes", []byte("hello"), []byte("hello")},
-		{"int", 123, []byte("123")},
-		{"nil", nil, nil},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ex := gocamel.NewExchange(context.Background())
-			ex.SetBody(tt.body)
-			result := extractBody(ex)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestExtractAttachments(t *testing.T) {
 	ex := gocamel.NewExchange(context.Background())
 	ex.SetHeader(MailAttachmentPrefix+"_file1.txt", []byte("content1"))
 	ex.SetHeader(MailAttachmentPrefix+"_file2.txt", "content2")
 	ex.SetHeader("OtherHeader", []byte("ignored"))
 
-	attachments := extractAttachments(ex)
+	attachments, err := extractAttachments(ex)
+	require.NoError(t, err)
 	assert.Len(t, attachments, 2)
 	assert.Equal(t, []byte("content1"), attachments["file1.txt"])
 	assert.Equal(t, []byte("content2"), attachments["file2.txt"])
+
+	ex.SetHeader(MailAttachmentPrefix+"_data.json", map[string]any{"a": 1})
+	_, err = extractAttachments(ex)
+	assert.ErrorContains(t, err, "data.json", "an attachment must not be dropped silently")
 }
 
 func TestGetMailHeader(t *testing.T) {
@@ -827,4 +810,57 @@ func TestMailMime_LeafAttachmentAndMaxSizeAndRawFallback(t *testing.T) {
 	// Overflow value in parseDurationMs defaults safely.
 	def := 5 * time.Second
 	assert.Equal(t, def, parseDurationMs("9999999999999999999", def))
+}
+
+func mimeMessage(subtype string, parts ...string) []byte {
+	msg := "From: a@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/" + subtype + "; boundary=\"b\"\r\n\r\n"
+	for _, part := range parts {
+		msg += "--b\r\n" + part + "\r\n"
+	}
+	return []byte(msg + "--b--\r\n")
+}
+
+// The last text part replaced the others: the footer of a mailing list was
+// received instead of the message.
+func TestMailMime_KeepsEveryTextPart(t *testing.T) {
+	text, html, attachments := parseMimeMessageCommon(mimeMessage("mixed",
+		"Content-Type: text/plain\r\n\r\nThe message",
+		"Content-Type: image/png\r\nContent-Disposition: inline; filename=photo.png\r\n\r\nPNG1",
+		"Content-Type: text/plain\r\n\r\nThe footer",
+		"Content-Type: text/html\r\n\r\n<p>1</p>",
+		"Content-Type: text/html\r\n\r\n<p>2</p>",
+		"Content-Type: text/csv; name=data.csv\r\n\r\na,b",
+		"Content-Type: text/plain\r\nContent-Disposition: inline; filename=notes.txt\r\n\r\nNotes",
+	))
+	assert.Equal(t, "The message\r\nThe footer", string(text))
+	assert.Equal(t, "<p>1</p>\r\n<p>2</p>", string(html))
+	assert.Equal(t, map[string][]byte{"photo.png": []byte("PNG1"), "data.csv": []byte("a,b"), "notes.txt": []byte("Notes")}, attachments)
+}
+
+func TestMailMime_KeepsAttachmentsWithTheSameName(t *testing.T) {
+	part := "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=scan.pdf\r\n\r\n"
+	_, _, attachments := parseMimeMessageCommon(mimeMessage("mixed", part+"1", part+"2", part+"3",
+		"Content-Type: image/png\r\n\r\n4", "Content-Type: image/png\r\n\r\n5"))
+	assert.Equal(t, map[string][]byte{
+		"scan.pdf": []byte("1"), "scan-2.pdf": []byte("2"), "scan-3.pdf": []byte("3"),
+		"attachment.bin": []byte("4"), "attachment-2.bin": []byte("5"),
+	}, attachments)
+}
+
+func TestMailMime_Alternative(t *testing.T) {
+	related := "Content-Type: multipart/related; boundary=\"r\"\r\n\r\n" +
+		"--r\r\nContent-Type: text/html\r\n\r\n<img src=cid:logo>\r\n" +
+		"--r\r\nContent-Type: image/png\r\nContent-Disposition: inline; filename=logo.png\r\nContent-ID: <logo>\r\n\r\nPNG\r\n--r--\r\n"
+
+	text, html, attachments := parseMimeMessageCommon(mimeMessage("alternative", "Content-Type: text/plain\r\n\r\nplain", related))
+	assert.Equal(t, "plain", string(text))
+	assert.Equal(t, "<img src=cid:logo>", string(html))
+	assert.Equal(t, map[string][]byte{"logo.png": []byte("PNG")}, attachments)
+
+	text, html, _ = parseMimeMessageCommon(mimeMessage("alternative", related))
+	assert.Nil(t, text, "an image is not the text of the message")
+	assert.Equal(t, "<img src=cid:logo>", string(html))
+
+	text, _, _ = parseMimeMessageCommon(mimeMessage("alternative", "Content-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR"))
+	assert.Equal(t, "BEGIN:VCALENDAR", string(text))
 }

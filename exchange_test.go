@@ -2,6 +2,7 @@ package gocamel
 
 import (
 	"context"
+	"github.com/stretchr/testify/assert"
 	"math"
 	"reflect"
 	"testing"
@@ -313,4 +314,18 @@ func TestMessage_GetHeaderAndBodyAsInt(t *testing.T) {
 			t.Errorf("GetBodyAsInt(%T(%v)) = (%d, %v), want (%d, %v)", tc.body, tc.body, got, ok, tc.want, tc.ok)
 		}
 	}
+}
+
+func TestPublishAggregatedResult_DropsBranchStop(t *testing.T) {
+	parent := NewExchange(context.Background())
+	branch := parent.Copy()
+	branch.SetProperty(CamelRouteStop, true)
+	branch.SetProperty("kept", "yes")
+
+	publishAggregatedResult(parent, branch)
+
+	_, stopped := parent.GetProperty(CamelRouteStop)
+	assert.False(t, stopped, "a Stop in a branch must not stop the parent route")
+	kept, _ := parent.GetProperty("kept")
+	assert.Equal(t, "yes", kept)
 }

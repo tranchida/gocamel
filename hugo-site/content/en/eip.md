@@ -98,11 +98,12 @@ builder.From("direct:start").
 
 **Notes:**
 
-- Uses a fixed-window counter; for smoother behaviour use smaller windows
-- Blocking: the goroutine sleeps until the window allows the exchange through
+- Uses a token bucket: up to `maxRequests` exchanges pass at once, then one every `timePeriod / maxRequests`. A smaller
+  `maxRequests` with a shorter `timePeriod` gives a smoother flow
+- Blocking: the goroutine sleeps until a token is available
 - `maxRequests` and `timePeriod` must be greater than zero; invalid values return an error instead of blocking
   indefinitely
-- If the exchange context is cancelled while waiting for the next window, `Process` returns an error
+- If the exchange context is cancelled while waiting for a token, `Process` returns an error
 
 ---
 
@@ -319,7 +320,8 @@ builder.From("direct:start").
 
 **How it works:**
 
-1. Evaluates the expression to get a unique key.
+1. Evaluates the expression to get a unique key. An exchange without a key (a missing header, an empty value) fails with
+   an error: it cannot be identified, and is not mistaken for a duplicate.
 2. Checks if the key exists in the repository.
 3. If not present, adds the key eagerly (blocking concurrent duplicates) and proceeds.
 4. If present, stops routing (`ErrStopRouting`).
@@ -550,7 +552,7 @@ builder.From("direct:start").
 
 ### Wire Tap
 
-Send a copy of the exchange to a secondary endpoint asynchronously (fire-and-forget), without blocking the main route. The copy is independent: modifications on the tapped exchange do not affect the main route and vice versa.
+Send a copy of the exchange to a secondary endpoint asynchronously (fire-and-forget): the main route does not wait for the tap to be processed. The copy is independent: modifications on the tapped exchange do not affect the main route and vice versa.
 
 ```go
 builder.From("direct:start").
@@ -562,7 +564,7 @@ builder.From("direct:start").
 
 1. Creates a **deep copy** of the exchange.
 2. Acquires a concurrency slot (bounded to `DefaultMaxConcurrency` = 10, configurable via `SetMaxConcurrency`) and launches a goroutine that sends the copy to the given endpoint.
-3. Returns immediately — the main route carries on without waiting.
+3. Returns without waiting for the delivery. When the maximum number of taps is already in flight, the main route waits for one of them to finish: a tap endpoint slower than the route slows it down instead of piling up copies in memory.
 4. The tapped exchange runs under a cancellable child of the route lifecycle context: it outlives short-lived request contexts yet is cancelled cleanly when `Route.Stop()` runs.
 5. Tap errors are logged but not propagated to the main route.
 

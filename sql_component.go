@@ -470,7 +470,6 @@ func applyWriteResult(exchange *Exchange, affected int64) {
 // result set rather than an affected-row count.
 var rowReturningKeywords = map[string]bool{
 	"SELECT":   true,
-	"WITH":     true, // common table expression, e.g. WITH t AS (...) SELECT ...
 	"VALUES":   true,
 	"TABLE":    true,
 	"SHOW":     true,
@@ -480,11 +479,23 @@ var rowReturningKeywords = map[string]bool{
 	"PRAGMA":   true,
 }
 
+// writeKeywords are the leading keywords of the statements that modify data and
+// may follow common table expressions.
+var writeKeywords = map[string]bool{
+	"INSERT":  true,
+	"UPDATE":  true,
+	"DELETE":  true,
+	"MERGE":   true,
+	"REPLACE": true,
+}
+
 type sqlTokenKind int
 
 const (
 	sqlTokenWord sqlTokenKind = iota
 	sqlTokenLParen
+	sqlTokenRParen
+	sqlTokenComma
 	sqlTokenEq
 	sqlTokenDot
 	sqlTokenOther
@@ -501,6 +512,11 @@ func returnsRows(query string) bool {
 	firstKeywordChecked := false
 	prevKind := sqlTokenOther
 	sawReturning := false
+	// In "WITH a AS (...), b AS (...) DELETE ...", the statement that decides is
+	// the one after the common table expressions.
+	inWith := false
+	withName := false // the next word is the name of a common table expression
+	depth := 0
 
 	for {
 		kind, word, nextPos, ok := nextSQLToken(query, pos)
@@ -518,6 +534,35 @@ func returnsRows(query string) bool {
 			if kind == sqlTokenWord && rowReturningKeywords[word] {
 				return true
 			}
+			if kind == sqlTokenWord && word == "WITH" {
+				inWith, withName = true, true
+				prevKind = kind
+				continue
+			}
+		}
+
+		switch kind {
+		case sqlTokenLParen:
+			depth++
+		case sqlTokenRParen:
+			depth--
+		}
+		if inWith {
+			if depth == 0 {
+				switch {
+				case kind == sqlTokenComma:
+					withName = true
+				case withName && kind == sqlTokenWord && word == "RECURSIVE":
+				case withName:
+					withName = false
+				case kind == sqlTokenWord && rowReturningKeywords[word]:
+					return true
+				case kind == sqlTokenWord && writeKeywords[word]:
+					inWith = false
+				}
+			}
+			prevKind = kind
+			continue
 		}
 
 		if sawReturning {
@@ -528,7 +573,7 @@ func returnsRows(query string) bool {
 			sawReturning = false
 		}
 
-		if kind == sqlTokenWord && word == "RETURNING" && prevKind != sqlTokenDot {
+		if depth <= 0 && kind == sqlTokenWord && word == "RETURNING" && prevKind != sqlTokenDot {
 			sawReturning = true
 		}
 
@@ -579,6 +624,10 @@ func nextSQLToken(query string, pos int) (sqlTokenKind, string, int, bool) {
 			return sqlTokenOther, "", i + 1, true
 		case c == '(':
 			return sqlTokenLParen, "(", i + 1, true
+		case c == ')':
+			return sqlTokenRParen, ")", i + 1, true
+		case c == ',':
+			return sqlTokenComma, ",", i + 1, true
 		case c == '=':
 			return sqlTokenEq, "=", i + 1, true
 		case c == '.':

@@ -45,7 +45,7 @@ func (f ExpressionFunc) EvaluateAsString(exchange *Exchange) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%v", result), nil
+	return FormatValue(result), nil
 }
 
 // SimpleTemplate is a compiled simple language expression template
@@ -313,7 +313,7 @@ func (t *SimpleTemplate) Evaluate(exchange *Exchange) (interface{}, error) {
 			if err != nil {
 				return nil, err
 			}
-			result.WriteString(fmt.Sprintf("%v", value))
+			result.WriteString(FormatValue(value))
 		} else {
 			result.WriteString(part.content)
 		}
@@ -322,13 +322,47 @@ func (t *SimpleTemplate) Evaluate(exchange *Exchange) (interface{}, error) {
 	return result.String(), nil
 }
 
+// EvaluateValue evaluates the template like Evaluate, except that a template
+// made of a single placeholder, such as "${body}", returns the value itself
+// (a slice, a map...) instead of its text.
+func (t *SimpleTemplate) EvaluateValue(exchange *Exchange) (any, error) {
+	if len(t.parts) == 1 && t.parts[0].isVariable {
+		return evaluateVariable(t.parts[0].content, exchange)
+	}
+	return t.Evaluate(exchange)
+}
+
 // EvaluateAsString evaluates the template and returns a string
 func (t *SimpleTemplate) EvaluateAsString(exchange *Exchange) (string, error) {
 	result, err := t.Evaluate(exchange)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%v", result), nil
+	return FormatValue(result), nil
+}
+
+// evaluateAsKey evaluates the template as a message key: a placeholder without
+// a value is an error instead of being rendered as "<nil>".
+func (t *SimpleTemplate) evaluateAsKey(exchange *Exchange) (string, error) {
+	if t.isLiteral {
+		return t.EvaluateAsString(exchange)
+	}
+	var sb strings.Builder
+	for _, part := range t.parts {
+		if !part.isVariable {
+			sb.WriteString(part.content)
+			continue
+		}
+		value, err := evaluateVariable(part.content, exchange)
+		if err != nil {
+			return "", err
+		}
+		if value == nil {
+			return "", fmt.Errorf("simple expression ${%s} has no value", part.content)
+		}
+		sb.WriteString(FormatValue(value))
+	}
+	return sb.String(), nil
 }
 
 // EvaluateURI evaluates the template as an endpoint URI. Each placeholder is
@@ -362,7 +396,7 @@ func (t *SimpleTemplate) evaluateURI(exchange *Exchange, escapeCommas bool) (str
 		}
 		strVal := ""
 		if value != nil {
-			strVal = fmt.Sprintf("%v", value)
+			strVal = FormatValue(value)
 		}
 		sb.WriteString(escaper.escape(strVal))
 	}
@@ -401,7 +435,7 @@ func (t *SimpleTemplate) evaluateAsURIListString(exchange *Exchange) (string, er
 			return "", fmt.Errorf("simple expression ${%s}: %w", part.content, err)
 		}
 		if value != nil {
-			sb.WriteString(fmt.Sprintf("%v", value))
+			sb.WriteString(FormatValue(value))
 		}
 	}
 	return sb.String(), nil

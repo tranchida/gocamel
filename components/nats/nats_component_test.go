@@ -700,3 +700,46 @@ func TestNATS_AutoReconnectSurvivesStartupContextCancel(t *testing.T) {
 		assert.Equal(t, "after-restart", string(msg.Data))
 	})
 }
+
+// The client library gives up after about two minutes and closes the
+// connection: the producer then failed until the route was restarted.
+func TestNATSProducer_ReconnectsAfterClosedConnection(t *testing.T) {
+	ns := runEmbeddedNatsServer(t)
+	defer ns.Shutdown()
+	_, received := startTestConsumer(t, ns.ClientURL())
+
+	endpoint, err := NewNATSComponent().CreateEndpoint("nats://resilient?servers=" + ns.ClientURL())
+	require.NoError(t, err)
+	producer, err := endpoint.CreateProducer()
+	require.NoError(t, err)
+	require.NoError(t, producer.Start(context.Background()))
+	t.Cleanup(func() { _ = producer.Stop() })
+	send := func(body any) error {
+		exchange := gocamel.NewExchange(context.Background())
+		exchange.SetBody(body)
+		return producer.Send(exchange)
+	}
+	require.NoError(t, send("before"))
+	assert.Equal(t, "before", <-received)
+
+	e := endpoint.(*NATSEndpoint)
+	e.mu.Lock()
+	e.conn.Close()
+	e.mu.Unlock()
+	var wg sync.WaitGroup
+	for range 8 { // concurrent senders share one new connection
+		wg.Go(func() { assert.NoError(t, send("after")) })
+	}
+	wg.Wait()
+	for range 8 {
+		select {
+		case got := <-received:
+			assert.Equal(t, "after", got)
+		case <-time.After(5 * time.Second):
+			t.Fatal("message lost")
+		}
+	}
+	assert.Eventually(t, func() bool { return ns.NumClients() == 2 }, 5*time.Second, 10*time.Millisecond,
+		"the connections opened in excess must be closed")
+	assert.ErrorContains(t, send(map[string]any{"a": 1}), "unsupported body type")
+}

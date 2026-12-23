@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -14,7 +15,6 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-message/charset"
-
 	gocamel "github.com/tranchida/gocamel"
 )
 
@@ -34,6 +34,7 @@ type MailConsumer struct {
 	stopped    bool
 	cancel     context.CancelFunc
 	changes    chan struct{} // initialized before connecting; notifications are coalesced
+	failures   failureLog[imap.UID]
 }
 
 func (c *MailConsumer) getClient() *imapclient.Client {
@@ -300,32 +301,48 @@ func (c *MailConsumer) mailboxChanged(data *imapclient.UnilateralDataMailbox) {
 	}
 }
 
-// processNewMessages searches for and processes unread messages.
+// search returns the messages to process.
+func (c *MailConsumer) search() ([]imap.UID, error) {
+	if c.endpoint.unseen {
+		return c.searchUnseen()
+	}
+	return c.searchAll()
+}
+
+// processNewMessages searches for and processes unread messages in IDLE mode.
 func (c *MailConsumer) processNewMessages(parentCtx context.Context) error {
 	ep := c.endpoint
+	tried := make(map[imap.UID]bool)
+	for {
+		uids, err := c.search()
+		if err != nil {
+			return fmt.Errorf("message search error: %w", err)
+		}
+		uids = slices.DeleteFunc(uids, func(uid imap.UID) bool { return tried[uid] })
+		if len(uids) == 0 {
+			return nil
+		}
+		if ep.debugMode {
+			gocamel.LogInfo("Mail messages found via IDLE", "count", len(uids))
+		}
+		for _, uid := range c.processUIDs(parentCtx, uids, nil) {
+			tried[uid] = true
+		}
 
-	var uids []imap.UID
-	var err error
-
-	if ep.unseen {
-		uids, err = c.searchUnseen()
-	} else {
-		uids, err = c.searchAll()
+		// The next notification may be hours away: fetch the messages beyond
+		// fetchSize now, unless the processed ones stay among the results.
+		consumed := ep.unseen || ep.delete
+		if !consumed || ep.fetchSize <= 0 || len(uids) <= ep.fetchSize || c.isStopping(parentCtx) {
+			return nil
+		}
 	}
+}
 
-	if err != nil {
-		return fmt.Errorf("message search error: %w", err)
-	}
-
-	if len(uids) == 0 {
-		return nil
-	}
-
-	if ep.debugMode {
-		gocamel.LogInfo("Mail messages found via IDLE", "count", len(uids))
-	}
-
-	// Apply fetchSize limit
+// processUIDs processes at most fetchSize of the messages, starting with those
+// that have not failed before, and returns the ones it selected.
+func (c *MailConsumer) processUIDs(parentCtx context.Context, uids []imap.UID, selected *imap.SelectData) []imap.UID {
+	ep := c.endpoint
+	uids = c.failures.order(uids)
 	if ep.fetchSize > 0 && len(uids) > ep.fetchSize {
 		uids = uids[:ep.fetchSize]
 	}
@@ -334,24 +351,26 @@ func (c *MailConsumer) processNewMessages(parentCtx context.Context) error {
 	for _, uid := range uids {
 		select {
 		case <-stopCh:
-			return nil
+			return uids
 		case <-parentCtx.Done():
-			return nil
+			return uids
 		default:
 		}
 
-		if err := c.processMessage(parentCtx, uid, nil); err != nil {
-			if ep.handleFailedMessage {
-				if err2 := c.handleFailedMessage(parentCtx, uid, err); err2 != nil {
-					gocamel.LogError("Mail error in error handler", "error", err2)
-				}
-			} else if !ep.skipFailedMessage {
-				gocamel.LogError("Mail error processing message", "uid", uid, "error", err)
+		err := c.processMessage(parentCtx, uid, selected)
+		c.failures.record(uid, err)
+		if err == nil {
+			continue
+		}
+		if ep.handleFailedMessage {
+			if err2 := c.handleFailedMessage(parentCtx, uid, err); err2 != nil {
+				gocamel.LogError("Mail error in error handler", "error", err2)
 			}
+		} else if !ep.skipFailedMessage {
+			gocamel.LogError("Mail error processing message", "uid", uid, "error", err)
 		}
 	}
-
-	return nil
+	return uids
 }
 
 // poll connects to the IMAP server and fetches new messages.
@@ -388,13 +407,7 @@ func (c *MailConsumer) poll(parentCtx context.Context) {
 		return
 	}
 
-	// Search for unread messages if unseen option is set
-	var uids []imap.UID
-	if ep.unseen {
-		uids, err = c.searchUnseen()
-	} else {
-		uids, err = c.searchAll()
-	}
+	uids, err := c.search()
 	if err != nil {
 		if !ep.skipFailedMessage {
 			gocamel.LogError("Mail search error", "error", err)
@@ -414,31 +427,7 @@ func (c *MailConsumer) poll(parentCtx context.Context) {
 		gocamel.LogInfo("Mail messages found", "count", len(uids))
 	}
 
-	// Apply fetchSize limit
-	if ep.fetchSize > 0 && len(uids) > ep.fetchSize {
-		uids = uids[:ep.fetchSize]
-	}
-
-	stopCh := c.getStopChan()
-	for _, uid := range uids {
-		select {
-		case <-stopCh:
-			return
-		case <-parentCtx.Done():
-			return
-		default:
-		}
-
-		if err := c.processMessage(parentCtx, uid, selected); err != nil {
-			if ep.handleFailedMessage {
-				if err2 := c.handleFailedMessage(parentCtx, uid, err); err2 != nil {
-					gocamel.LogError("Mail error in error handler", "error", err2)
-				}
-			} else if !ep.skipFailedMessage {
-				gocamel.LogError("Mail error processing message", "uid", uid, "error", err)
-			}
-		}
-	}
+	c.processUIDs(parentCtx, uids, selected)
 
 	if ep.debugMode {
 		gocamel.LogDebug("Mail poll finished")

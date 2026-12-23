@@ -491,3 +491,31 @@ func TestNetConsumer_WriteReplyDeadline(t *testing.T) {
 		return len(nc.conns) == 0
 	}, 2*time.Second, 10*time.Millisecond, "stalled TCP writer did not time out via SetWriteDeadline")
 }
+
+func TestNetProducer_BodyTypes(t *testing.T) {
+	received := make(chan any, 1)
+	component := NewNetComponent()
+	ep, err := component.CreateEndpoint("net:tcp://127.0.0.1:0?sync=false")
+	require.NoError(t, err)
+	consumer, err := ep.CreateConsumer(ProcessorFunc(func(ex *Exchange) error {
+		received <- ex.GetIn().GetBody()
+		return nil
+	}))
+	require.NoError(t, err)
+	require.NoError(t, consumer.Start(context.Background()))
+	t.Cleanup(func() { _ = consumer.Stop() })
+
+	out, err := component.CreateEndpoint("net:tcp://" + consumer.(*NetConsumer).addr.String() + "?sync=false")
+	require.NoError(t, err)
+	producer, err := out.CreateProducer()
+	require.NoError(t, err)
+
+	require.NoError(t, producer.Send(exchangeWithBody(42)))
+	select {
+	case got := <-received:
+		assert.Equal(t, []byte("42"), got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the message was not received")
+	}
+	assert.ErrorContains(t, producer.Send(exchangeWithBody(map[string]any{"a": 1})), "unsupported body type")
+}

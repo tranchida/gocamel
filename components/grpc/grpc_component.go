@@ -8,11 +8,13 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	gocamel "github.com/tranchida/gocamel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -20,8 +22,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-
-	gocamel "github.com/tranchida/gocamel"
 )
 
 // grpcFullMethodPattern validates a full gRPC method path, accepting both
@@ -50,6 +50,38 @@ var sensitiveOutboundHeaders = map[string]bool{
 	"proxy-authorization": true,
 	"set-cookie":          true,
 	"www-authenticate":    true,
+}
+
+// transportHeaders describe the connection or the framing of the message they
+// were received with, usually an HTTP request. gRPC manages its own: a server
+// resets the stream of a call that carries them.
+var transportHeaders = map[string]bool{
+	"connection":        true,
+	"content-length":    true,
+	"host":              true,
+	"http2-settings":    true,
+	"keep-alive":        true,
+	"proxy-connection":  true,
+	"te":                true,
+	"trailer":           true,
+	"transfer-encoding": true,
+	"upgrade":           true,
+}
+
+// validMetadata reports whether gRPC accepts the metadata pair. Values must be
+// printable ASCII, except for the binary "-bin" keys.
+func validMetadata(key string, values []string) bool {
+	for _, r := range key {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_' {
+			return false
+		}
+	}
+	if key == "" || strings.HasSuffix(key, "-bin") {
+		return key != ""
+	}
+	return !slices.ContainsFunc(values, func(value string) bool {
+		return strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r > 0x7E })
+	})
 }
 
 // parseForwardHeaders builds the case-insensitive header allowlist from the
@@ -89,7 +121,11 @@ func (RawBytesCodec) Marshal(v any) ([]byte, error) {
 	case proto.Message:
 		return proto.Marshal(val)
 	default:
-		return []byte(fmt.Sprintf("%v", val)), nil
+		data, err := gocamel.PayloadBytes(val)
+		if err != nil {
+			return nil, fmt.Errorf("grpc: %w", err)
+		}
+		return data, nil
 	}
 }
 
@@ -492,35 +528,33 @@ func (p *GRPCProducer) Send(exchange *gocamel.Exchange) error {
 			continue
 		}
 		lower := strings.ToLower(name)
-		if sensitiveOutboundHeaders[lower] {
+		if sensitiveOutboundHeaders[lower] || transportHeaders[lower] {
 			continue
 		}
-		if p.endpoint.forwardHeaders != nil && !p.endpoint.forwardHeaders[lower] {
+		values, ok := value.([]string)
+		if !ok {
+			values = []string{gocamel.FormatValue(value)}
+		}
+		if p.endpoint.forwardHeaders == nil {
+			// A header that nobody asked to forward must not make the call
+			// fail. A listed one does: gRPC reports it.
+			if !validMetadata(lower, values) {
+				gocamel.LogDebug("grpc: header not forwarded: not valid as gRPC metadata", "header", name)
+				continue
+			}
+		} else if !p.endpoint.forwardHeaders[lower] {
 			continue
 		}
-		md.Append(lower, fmt.Sprintf("%v", value))
+		md.Append(lower, values...)
 	}
 	if len(md) > 0 {
 		ctx = metadata.NewOutgoingContext(ctx, md)
 	}
 
-	var reqBytes []byte
 	body := exchange.In.GetBody()
-	switch b := body.(type) {
-	case []byte:
-		reqBytes = b
-	case string:
-		reqBytes = []byte(b)
-	case proto.Message:
-		var err error
-		reqBytes, err = proto.Marshal(b)
-		if err != nil {
-			return fmt.Errorf("failed to marshal proto body: %w", err)
-		}
-	case nil:
-		reqBytes = []byte{}
-	default:
-		reqBytes = []byte(fmt.Sprintf("%v", b))
+	reqBytes, err := marshalBody(body)
+	if err != nil {
+		return err
 	}
 
 	var respBytes []byte
@@ -532,7 +566,7 @@ func (p *GRPCProducer) Send(exchange *gocamel.Exchange) error {
 		grpc.Trailer(&trailerMD),
 	}
 
-	err := conn.Invoke(ctx, fullMethod, &reqBytes, &respBytes, callOpts...)
+	err = conn.Invoke(ctx, fullMethod, &reqBytes, &respBytes, callOpts...)
 	if err != nil {
 		st, _ := status.FromError(err)
 		exchange.Out.SetHeader(CamelGrpcStatusCode, int(st.Code()))
@@ -552,6 +586,22 @@ func (p *GRPCProducer) Send(exchange *gocamel.Exchange) error {
 	}
 
 	return nil
+}
+
+// marshalBody returns the bytes of a request or response message.
+func marshalBody(body any) ([]byte, error) {
+	if msg, ok := body.(proto.Message); ok {
+		data, err := proto.Marshal(msg)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal proto body: %w", err)
+		}
+		return data, nil
+	}
+	data, err := gocamel.PayloadBytes(body)
+	if err != nil {
+		return nil, fmt.Errorf("grpc: %w", err)
+	}
+	return data, nil
 }
 
 // GRPCConsumer hosts a gRPC server that dispatches incoming calls to a GoCamel route.
@@ -824,28 +874,15 @@ func (c *GRPCConsumer) handler(srv any, stream grpc.ServerStream) error {
 	}
 
 	respBody := exchange.GetResponse().GetBody()
-	var respBytes []byte
-	switch b := respBody.(type) {
-	case []byte:
-		respBytes = b
-	case string:
-		respBytes = []byte(b)
-	case proto.Message:
-		var err error
-		respBytes, err = proto.Marshal(b)
-		if err != nil {
-			gocamel.LogError("grpc consumer failed to marshal response proto",
-				"uri", c.endpoint.URI(),
-				"method", fullMethod,
-				"error", err,
-				"exchange_id", exchange.ID,
-			)
-			return status.Error(codes.Internal, "failed to marshal response")
-		}
-	case nil:
-		respBytes = []byte{}
-	default:
-		respBytes = []byte(fmt.Sprintf("%v", b))
+	respBytes, err := marshalBody(respBody)
+	if err != nil {
+		gocamel.LogError("grpc consumer failed to marshal response",
+			"uri", c.endpoint.URI(),
+			"method", fullMethod,
+			"error", err,
+			"exchange_id", exchange.ID,
+		)
+		return status.Error(codes.Internal, "failed to marshal response")
 	}
 
 	if err := stream.SendMsg(&respBytes); err != nil {

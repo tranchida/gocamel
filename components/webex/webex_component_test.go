@@ -1399,3 +1399,33 @@ func (c *testWebexComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error
 	ep.(*WebexEndpoint).handlerFactory = c.handlerFactory
 	return ep, nil
 }
+
+// A message with a file and no text is not empty.
+func TestConsumer_IgnoreEmptyMessagesKeepsFiles(t *testing.T) {
+	clearTokenEnv(t)
+	ep := mustCreateEndpoint(t, "webex:bots?accessToken=tok")
+	fake := &fakeMercuryHandler{}
+	ep.handlerFactory = func(messagehandler.Config) (mercuryHandler, error) { return fake, nil }
+	received := make(chan any, 2)
+	cons, err := ep.CreateConsumer(gocamel.ProcessorFunc(func(e *gocamel.Exchange) error {
+		id, _ := e.GetIn().GetHeader(HeaderMessageID)
+		received <- id
+		return nil
+	}))
+	require.NoError(t, err)
+	require.NoError(t, cons.Start(context.Background()))
+	fake.emitMessage(messagehandler.DecryptedMessage{ID: "empty", RoomID: "r1", Text: " "})
+	fake.emitMessage(messagehandler.DecryptedMessage{ID: "file-only", RoomID: "r1", Files: []string{"https://webexapis.com/v1/contents/doc.pdf"}})
+	require.Eventually(t, func() bool { return len(received) > 0 }, 2*time.Second, time.Millisecond)
+	require.NoError(t, cons.Stop())
+	assert.Equal(t, "file-only", <-received)
+	assert.Empty(t, received)
+}
+
+func TestRenderMessageBody(t *testing.T) {
+	text, err := renderMessageBody([]byte("hello"))
+	require.NoError(t, err)
+	assert.Equal(t, "hello", text)
+	_, err = renderMessageBody(map[string]any{"a": 1})
+	assert.ErrorContains(t, err, "unsupported body type")
+}

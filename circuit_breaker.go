@@ -177,6 +177,11 @@ func (cb *CircuitBreaker) Process(exchange *Exchange) error {
 		}
 		if err != nil {
 			if errors.Is(err, ErrStopRouting) {
+				// Stopping the route (Filter, Stop, an Aggregator buffering
+				// the message) is a normal outcome of a healthy processor. A
+				// Half-Open probe that ends this way must count, or the
+				// circuit would never close again.
+				cb.onSuccess(state)
 				cb.mu.Unlock()
 				return err
 			}

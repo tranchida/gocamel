@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -372,7 +373,36 @@ func extractStoredProcedureParameters(exchange *Exchange) ([]StoredProcedurePara
 		return nil, fmt.Errorf("sql-stored: unordered map[string]any body cannot be used for positional CALL parameters; pass []StoredProcedureParam instead")
 	}
 
+	if values := storedProcedureValues(body); values != nil {
+		params := make([]StoredProcedureParam, len(values))
+		for i, value := range values {
+			params[i] = StoredProcedureParam{Direction: ParamDirectionIn, Value: value}
+		}
+		return params, nil
+	}
+
 	return nil, nil
+}
+
+// storedProcedureValues returns the positional values held by a []any body or
+// by a slice of scalars such as []string, and nil for any other body. Rows left
+// by a previous query ([]map[string]any) are not parameters.
+func storedProcedureValues(body any) []any {
+	if _, ok := body.([]any); !ok {
+		t := reflect.TypeOf(body)
+		if t.Kind() != reflect.Slice {
+			return nil
+		}
+		switch t.Elem().Kind() {
+		case reflect.String, reflect.Bool,
+			reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+			reflect.Float32, reflect.Float64:
+		default:
+			return nil
+		}
+	}
+	return toAnySlice(body)
 }
 
 func validateStoredProcedureParams(params []StoredProcedureParam) error {
