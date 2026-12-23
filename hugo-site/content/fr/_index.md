@@ -37,13 +37,13 @@ Bienvenue dans la documentation GoCamel.
 GoCamel inclut des utilitaires de sécurité intégrés (`security.go`) pour se protéger contre les vulnérabilités
 courantes :
 
-- [🔐 Protection contre les traversées de répertoire](features.md#securite)
-- [🔐 Prévention des injections SQL](features.md#securite)
-- [🔐 Assainissement des entrées](features.md#securite)
-- [🔐 Opérations de fichiers sécurisées](features.md#securite)
-- [🔐 Aucune réflexion d'identifiants dans les réponses HTTP](features.md#securite)
-- [🔐 Lectures de corps HTTP bornées](features.md#securite)
-- [🔐 Confinement des panics](features.md#securite)
+- [🔐 Protection contre les traversées de répertoire](features.md#sécurité)
+- [🔐 Prévention des injections SQL](features.md#sécurité)
+- [🔐 Assainissement des entrées](features.md#sécurité)
+- [🔐 Opérations de fichiers sécurisées](features.md#sécurité)
+- [🔐 Aucune réflexion d'identifiants dans les réponses HTTP](features.md#sécurité)
+- [🔐 Lectures de corps HTTP bornées](features.md#sécurité)
+- [🔐 Confinement des panics](features.md#sécurité)
 
 ---
 
