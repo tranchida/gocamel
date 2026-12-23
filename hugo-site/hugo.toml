@@ -8,6 +8,21 @@ defaultContentLanguageInSubdir = true
   author.name = 'GoCamel'
   linkTitle = 'GoCamel'
 
+  # Mermaid diagram support
+  mermaid.initialize = '{ "securityLevel": "loose" }'
+  mermaid.zoom = true
+
+  # Navigation
+  showVisitedLinks = true
+  disableLandingPageButton = true
+  disableBreadcrumb = false
+  disableNextPrev = false
+  collapsibleMenu = true
+
+  # Link checking (expensive; enable occasionally)
+  urlExternalCheck = false
+
+  # Keep the tables below last: a key placed after them belongs to the last one.
   # Theme variants: auto (follows OS), light, dark
   [[params.themeVariant]]
     identifier = 'auto'
@@ -20,33 +35,16 @@ defaultContentLanguageInSubdir = true
     identifier = 'relearn-dark'
     name = 'Dark'
 
-  # Mermaid diagram support
-  mermaidInitialize = '{ "securityLevel": "loose" }'
-  mermaidZoom = true
-
-  # Navigation
-  showVisitedLinks = true
-  disableLandingPageButton = true
-  disableBreadcrumb = false
-  disableNextPrev = false
-  collapsibleMenu = true
-
-  # Edit URL for "Edit this page" links
-  editURL = 'https://github.com/tranchida/gocamel/edit/main/hugo-site/content/${FilePath}'
-
-  # Link checking (expensive; enable occasionally)
-  urlExternalCheck = false
-
 [languages]
   [languages.en]
-    languageName = 'English'
-    languageCode = 'en-US'
     label = 'English'
     locale = 'en-US'
     title = 'GoCamel'
     weight = 1
     contentDir = 'content/en'
     [languages.en.params]
+      # "Edit this page" links; FilePath is relative to contentDir
+      editURL = 'https://github.com/tranchida/gocamel/edit/main/hugo-site/content/en/${FilePath}'
       [[languages.en.params.themeVariant]]
         identifier = 'auto'
         name = 'Auto'
@@ -58,14 +56,14 @@ defaultContentLanguageInSubdir = true
         identifier = 'relearn-dark'
         name = 'Dark'
   [languages.fr]
-    languageName = 'Français'
-    languageCode = 'fr-FR'
     label = 'Français'
     locale = 'fr-FR'
     title = 'GoCamel'
     weight = 2
     contentDir = 'content/fr'
     [languages.fr.params]
+      # "Edit this page" links; FilePath is relative to contentDir
+      editURL = 'https://github.com/tranchida/gocamel/edit/main/hugo-site/content/fr/${FilePath}'
       [[languages.fr.params.themeVariant]]
         identifier = 'auto'
         name = 'Auto'

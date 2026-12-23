@@ -1190,9 +1190,9 @@ builder.From("direct:saga-route").
 
 La reprise envoie chaque compensation à son URI via le cache de producteurs du contexte, avec un échange reconstruit à partir du message du dernier point de reprise et de l'en-tête `CamelSagaId`. `SagaProcessor.Recover(ctx, camelCtx)` la déclenche à la demande. Les sagas encore en cours dans le processus courant ne sont jamais reprises.
 
-{{% notice warning %}}
+{{% callout warning %}}
 **Seules les compensations déclarées par URI d'endpoint survivent à un redémarrage du processus.** Une compensation passée à `ActionFunc` est une fonction Go : elle ne peut pas être sérialisée, donc après un redémarrage rien ne permet de la reconstruire. Ces étapes sont tout de même persistées (avec `InProcessCompensation`), et lorsque la reprise en rencontre une, elle signale `ErrSagaCompensationNotRecoverable` dans une ligne de log ERROR qui nomme la saga et l'étape — elle **ne l'ignore jamais silencieusement** — et la conserve dans le dépôt, au statut `COMPENSATING`, pour un traitement manuel. Les autres compensations par URI de cette saga s'exécutent quand même. Déclarez les étapes qui doivent pouvoir être reprises avec `Action(actionURI, compensationURI)`.
-{{% /notice %}}
+{{% /callout %}}
 
 **Garanties de livraison.** Le point de reprise est écrit après le retour de l'action et avant le début de l'action suivante. Un crash entre une action et son point de reprise perd cette étape (sa compensation ne s'exécute pas à la reprise) ; un crash après une compensation et avant la mise à jour de l'état ré-exécute cette compensation. La compensation à la reprise est donc **au moins une fois** pour les étapes enregistrées : les compensations doivent être idempotentes. Si un point de reprise ne peut pas être enregistré, la saga échoue et compense ses étapes terminées, y compris celle qui vient de se terminer.
 
