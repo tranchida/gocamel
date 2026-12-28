@@ -697,44 +697,65 @@ Les UUID bruts Mercury de room sont résolus automatiquement vers leur véritabl
 
 ---
 
-### NATS
+### NATS (Core & JetStream)
 
-Messagerie asynchrone orientée événements avec NATS. Publisher et subscriber haute performance avec le client Go NATS.
+Messagerie événementielle asynchrone avec Core NATS (`nats:`) et streaming persistant avec NATS JetStream (`nats-js:` ou `nats:?jetstream=true`), basé sur `github.com/nats-io/nats.go` et `nats.go/jetstream`.
 
 ```go
 import "github.com/tranchida/gocamel/components/nats"
 
-ctx.AddComponent("nats", nats.NewNATSComponent())
+natsComp := nats.NewNATSComponent().SetDefaultServers("nats://localhost:4222")
+ctx.AddComponent("nats", natsComp)
+ctx.AddComponent("nats-js", natsComp)
 
-// Consumer : subscription asynchrone réactive
-builder.From("nats://orders?servers=nats://localhost:4222").
+// Consumer Core NATS (supporte queueGroup et propagation des headers)
+builder.From("nats:orders?queueGroup=workers").
     ProcessFunc(func(e *gocamel.Exchange) error {
-        // La charge utile NATS est reçue comme un slice d'octets
         payload := e.GetIn().GetBody().([]byte)
         fmt.Printf("Commande reçue : %s\n", string(payload))
         return nil
     })
 
-// Producer : publier vers un sujet
-builder.To("nats://orders?servers=nats://localhost:4222")
-
-// Surcharger dynamiquement le sujet via un header
-exchange.In.SetHeader(nats.CamelNATSSubject, "urgent-orders")
+// Pull consumer durable JetStream avec retries, nakDelay et routage DLQ automatique
+builder.From("nats-js:siroq.msg.orders.>?stream=SIROQ_MSG&durable=orders-worker&maxDeliver=3&nakDelay=100ms&dlqSubject=siroq.dlq.orders").
+    To("nats-js:siroq.msg.orders.processed?stream=SIROQ_MSG&msgIdHeader=X-Siroq-Idempotency-Key")
 ```
 
-> [!WARNING]
-> Lors de l'écriture des URIs, utilisez toujours des doubles barres obliques (ex. `nats://orders`) au lieu de `nats:orders`, sinon `url.Parse` traite l'URI comme une URI opaque, ce qui contamine la chaîne du sujet avec les paramètres de requête.
+> [!TIP]
+> Utilisez la forme opaque sans doubles barres obliques (ex. `nats-js:orders.>` ou `nats:orders.*`) dès que le sujet contient des wildcards NATS (`*`, `>`) : `url.Parse` en Go rejette `>` dans le nom d'hôte (`nats-js://orders.>`). Les sujets sans wildcard fonctionnent indifféremment en `nats-js:orders.ingest`, `nats-js://orders.ingest` ou via `?subject=...`.
 
-| Option   | Type   | Défaut                  | Description                                    |
-|----------|--------|-------------------------|------------------------------------------------|
-| `servers` | string | `nats://127.0.0.1:4222` | Adresses des serveurs NATS (séparées par virgules) |
-| `subject` | string | parsé depuis le chemin  | Sujet NATS pour la subscription/publication    |
+| Option | Type | Défaut | Description |
+|---|---|---|---|
+| `servers` | string | défaut composant ou `nats://127.0.0.1:4222` | Adresses des serveurs NATS séparées par virgules |
+| `token` | string | `""` | Token d'authentification NATS optionnel (masqué dans `URI()` et les journaux) |
+| `subject` | string | parsé depuis l'URI | Sujet NATS de souscription ou publication |
+| `jetstream` | bool | `false` (`nats:`) / `true` (`nats-js:`) | Active JetStream sur les URIs `nats:` |
+| `stream` | string | auto-résolu | Nom du stream JetStream (Consumer : résolu via `StreamNameBySubject` si vide ; Producer : `WithExpectStream`) |
+| `durable` | string | `""` | Nom du Pull consumer durable (partagé entre instances en mode competing consumers) |
+| `queueGroup` | string | `""` | Groupe `QueueSubscribeSync` en Core NATS ; en JetStream Pull, alias de `durable` si `durable` est vide |
+| `ackPolicy` | string | `auto` | `auto` (UnitOfWork `Synchronization` : Ack/Nak/DLQ) ou `manual` (via `nats.GetJetStreamAck(exchange)`) |
+| `doubleAck` | bool | `false` | Utilise `DoubleAck` pour l'acquittement automatique |
+| `maxDeliver` | int | `0` (défaut serveur `-1`) | Nombre maximal de tentatives de livraison JetStream |
+| `ackWait` | durée / ms | `0` (défaut serveur `30s`) | Délai `AckWait` JetStream avant relivraison |
+| `nakDelay` | durée / ms | `0` (immédiat) | Délai passé à `NakWithDelay` sur erreur transitoire |
+| `maxAckPending` | int | `0` (défaut serveur) | Limite de messages en vol non acquittés (backpressure) |
+| `prefetch` | int | `1` | Taille du buffer pull (`PullMaxMessages`) ; `1` assure une répartition équitable et un `GracefulStop` propre |
+| `deliverPolicy` | string | `all` | `all`, `last`, `new` ou `lastPerSubject` |
+| `msgIdHeader` | string | `""` | Header d'Exchange mappé sur `Nats-Msg-Id` pour la déduplication JetStream |
+| `dlqSubject` | string | `""` | Sujet JetStream DLQ sur dépassement de `maxDeliver` (requiert `maxDeliver > 0`) |
+| `dlqStream` | string | `""` | Nom du stream attendu pour la publication DLQ |
+| `publishTimeout` | durée / ms | `5s` | Timeout par défaut des publications synchrones JetStream (`PubAck`) |
+| `forwardHeaders` | string | `""` | Allowlist CSV optionnelle des headers sortants |
+| `allowHeaderOverride` | bool | `false` | Opt-in autorisant `CamelNATSSubject` à surcharger le sujet cible |
 
-**Headers d'Exchange :**
+**Headers & Propriétés d'Exchange :**
 
-- `CamelNATSSubject` - Sujet du message reçu ou sujet cible pour la publication.
+- `CamelNATSSubject`, `CamelNATSReplyTo` — Sujet et sujet de réponse optionnel.
+- `CamelNATSStream`, `CamelNATSConsumer`, `CamelNATSStreamSequence`, `CamelNATSConsumerSequence`, `CamelNATSNumDelivered`, `CamelNATSNumPending`, `CamelNATSTimestamp`, `CamelNATSMessageID`, `CamelNATSDuplicate` — Métadonnées de réception et de `PubAck` JetStream.
+- `CamelNATSJetStreamAck` (`nats.GetJetStreamAck(exchange)`) — Handle d'acquittement explicite (`Ack`, `DoubleAck`, `Nak`, `NakWithDelay`, `Term`, `TermWithReason`, `InProgress`).
+- `X-DLQ-Original-Subject`, `X-DLQ-Original-Stream`, `X-DLQ-Original-Sequence`, `X-DLQ-Delivery-Count`, `X-DLQ-Error` — Headers de diagnostic ajoutés aux messages routés vers `dlqSubject` avec le payload brut et les headers originaux.
 
-Les identifiants intégrés dans `servers` (tels que `user:pass@` ou `token@`) sont masqués dans `URI()` et les journaux. Les connexions sont établies sans verrou avec prise en charge du contexte tout en préservant la reconnexion automatique après le démarrage. Quand une connexion est fermée définitivement (après sa dernière tentative de reconnexion), le `Send` suivant en ouvre une nouvelle.
+Les headers sortants préservent exactement la casse sur le fil (ex. `traceparent`, `X-Siroq-*`), filtrent `Camel*`, les identifiants sensibles (`Authorization`, `Cookie`, ...) et les headers protocole NATS, et rejettent les caractères CR/LF/NUL. Les headers entrants `Camel*` sont ignorés. `SetDefaultConn(*nats.Conn)` et `SetDialOptions(...nats.Option)` permettent de partager une connexion externe (jamais fermée à l'arrêt de la route) ou de configurer TLS/NKey/JWT. Lors de `Stop()` / `GracefulStop()`, les échanges en vol se terminent et les acquittements finaux sont flushés avant la libération de la connexion.
 
 ### Kafka
 

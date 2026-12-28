@@ -1,0 +1,32 @@
+- route:
+    id: orders-ingest
+    description: Consume orders from JetStream with retry, DLQ, and secret resolution
+    messageHistory: true
+    from:
+      uri: nats-js:siroq.msg.orders.ingest
+      parameters:
+        servers: "{{prop:nats.url}}"
+        token: "{{secret:nats.token}}"
+        stream: SIROQ_MSG
+        durable: orders-worker
+        maxDeliver: "{{prop:orders.maxDeliver:3}}"
+        nakDelay: "{{prop:orders.nakDelay:50ms}}"
+        dlqSubject: siroq.dlq.orders.ingest
+        dlqStream: SIROQ_DLQ
+      steps:
+        - setHeader:
+            name: X-ERP-Token
+            constant: "Bearer {{secret:erp.api_token}}"
+        - process:
+            ref: processOrder
+        - removeHeader: X-ERP-Token
+        - setHeader:
+            name: X-Processed-Msg-Id
+            simple: "processed-${header.X-Siroq-Idempotency-Key}"
+        - to:
+            uri: nats-js:siroq.msg.orders.processed
+            parameters:
+              servers: "{{prop:nats.url}}"
+              token: "{{secret:nats.token}}"
+              stream: SIROQ_MSG
+              msgIdHeader: X-Processed-Msg-Id

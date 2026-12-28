@@ -176,8 +176,12 @@ if _, err := yamldsl.LoadRoutesFromFile(ctx, "routes.yaml"); err != nil {
 ctx.Start()
 ```
 
-Les erreurs indiquent la ligne et la colonne YAML fautives, et le chargement est
-atomique (tout ou rien). La liste des steps supportés est sur la
+Les erreurs indiquent la ligne et la colonne YAML fautives (`*yamldsl.ParseError`),
+et le chargement est atomique (tout ou rien). Utilisez `yamldsl.WithPropertyResolver`
+et `yamldsl.WithSecretResolver` pour résoudre les placeholders `{{prop:...}}` et
+`{{secret:...}}` sans exposer de secrets dans les logs, erreurs ou URIs, ainsi que
+`yamldsl.ParseAndValidate` / `yamldsl.ParseGraph` pour la validation à sec et l'export
+du graphe de routes (`RouteSpec.FlowGraph()`). Voir la
 [page DSL YAML](hugo-site/content/fr/yaml-dsl.md).
 
 ## 📝 Exemples Simple Language
@@ -215,7 +219,7 @@ builder.From("direct:start").
 | **SMB**        | Partages Windows/Samba         |
 | **Direct**     | Routage synchrone en mémoire   |
 | **SEDA**       | File asynchrone en mémoire     |
-| **NATS**       | Messagerie événementielle asynchrone |
+| **NATS**       | Messagerie événementielle asynchrone (Core NATS `nats:` et JetStream `nats-js:` / `jetstream=true` avec Pull consumers durables, `PubAck`, déduplication `Nats-Msg-Id`, retries et DLQ) |
 | **Redis**      | Commandes & Messagerie Pub/Sub |
 | **Go Channel** | Intégration de canal Go natif  |
 | **Timer/Cron** | Déclencheurs planifiés         |

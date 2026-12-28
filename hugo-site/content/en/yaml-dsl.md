@@ -182,6 +182,47 @@ reference them by name:
 | `aggregationStrategy` | `gocamel.AggregationStrategy` | at load time |
 | `idempotentRepository` | `gocamel.IdempotentRepository` | at load time (default: in-memory) |
 
+## Placeholders & secrets
+
+Routes can reference external configuration and encrypted secrets via typed placeholders:
+
+- `{{prop:<key>}}` and `{{prop:<key>:<default>}}` — resolved via `PropertyResolver` (`WithPropertyResolver`).
+- `{{secret:<key>}}` — resolved via `SecretResolver` (`WithSecretResolver`). Inline defaults are forbidden on secrets.
+- Go template expressions such as `{{.Name}}` are left untouched.
+
+```go
+routes, err := yamldsl.LoadRoutesFromFile(ctx, "routes.yaml",
+	yamldsl.WithPropertyResolver(yamldsl.MapPropertyResolver{"nats.url": "nats://127.0.0.1:4222"}),
+	yamldsl.WithSecretResolver(myVaultResolver),
+)
+```
+
+Resolved secret values are scrubbed from all returned errors, escaped according to URI position to prevent parameter
+injection, never passed through the Simple Language parser (preventing `${...}` injection), and rejected in `log` and
+predicate steps (`filter`, `choice.when`, `validate`).
+
+## Dry-run validation & graph export
+
+Use `ParseAndValidate([]byte, ...Option)`, `ParseGraph(io.Reader, ...Option)`, or `ParseGraphFromFile(path, ...Option)`
+to validate YAML routes without mutating a `CamelContext` and obtain a JSON-serializable `*yamldsl.Graph`:
+
+```go
+graph, err := yamldsl.ParseAndValidate(yamlBytes,
+	yamldsl.WithValidationContext(ctx),          // optional: verify registered components & beans
+	yamldsl.WithAllowedSchemes("nats-js", "http"), // optional: enforce allowed connector policy
+)
+if err != nil {
+	var pe *yamldsl.ParseError
+	if errors.As(err, &pe) {
+		fmt.Printf("error at %d:%d: %s\n", pe.Line, pe.Column, pe.Message)
+	}
+}
+flow := graph.Routes[0].FlowGraph() // flat nodes & edges for SVG / Mermaid rendering
+```
+
+The exported `Graph` lists all referenced `Properties`, `Secrets`, `EndpointSchemes`, and `ReferencedBeans`. Hardcoded
+URI credentials are masked and resolved secret values are never included in the graph.
+
 ## Not supported
 
 Top-level `beans`, `routeConfiguration`, `routeTemplate`, `rest`, `intercept` and `onException` entries are rejected

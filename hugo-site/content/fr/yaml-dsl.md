@@ -185,6 +185,47 @@ du contexte et référencez-les par leur nom :
 | `aggregationStrategy` | `gocamel.AggregationStrategy` | au chargement |
 | `idempotentRepository` | `gocamel.IdempotentRepository` | au chargement (défaut : en mémoire) |
 
+## Placeholders & secrets
+
+Les routes peuvent référencer de la configuration externe et des secrets chiffrés via des placeholders typés :
+
+- `{{prop:<clé>}}` et `{{prop:<clé>:<défaut>}}` — résolus via `PropertyResolver` (`WithPropertyResolver`).
+- `{{secret:<clé>}}` — résolus via `SecretResolver` (`WithSecretResolver`). Les valeurs par défaut inline sont interdites sur les secrets.
+- Les expressions de templates Go telles que `{{.Name}}` restent intactes.
+
+```go
+routes, err := yamldsl.LoadRoutesFromFile(ctx, "routes.yaml",
+	yamldsl.WithPropertyResolver(yamldsl.MapPropertyResolver{"nats.url": "nats://127.0.0.1:4222"}),
+	yamldsl.WithSecretResolver(monVaultResolver),
+)
+```
+
+Les valeurs résolues de secrets sont masquées dans toutes les erreurs retournées, échappées selon leur position dans l'URI
+(anti-injection de paramètres), jamais passées au parseur Simple Language (anti-injection `${...}`), et interdites dans
+les steps `log` et les prédicats (`filter`, `choice.when`, `validate`).
+
+## Validation à sec & export du graphe
+
+Utilisez `ParseAndValidate([]byte, ...Option)`, `ParseGraph(io.Reader, ...Option)` ou `ParseGraphFromFile(path, ...Option)`
+pour valider des routes YAML sans muter de `CamelContext` et obtenir un `*yamldsl.Graph` sérialisable en JSON :
+
+```go
+graph, err := yamldsl.ParseAndValidate(yamlBytes,
+	yamldsl.WithValidationContext(ctx),            // optionnel : vérifie composants & beans enregistrés
+	yamldsl.WithAllowedSchemes("nats-js", "http"), // optionnel : restreint les connecteurs autorisés
+)
+if err != nil {
+	var pe *yamldsl.ParseError
+	if errors.As(err, &pe) {
+		fmt.Printf("erreur ligne %d:%d : %s\n", pe.Line, pe.Column, pe.Message)
+	}
+}
+flow := graph.Routes[0].FlowGraph() // nœuds & arêtes à plat pour rendu SVG / Mermaid
+```
+
+Le `Graph` exporté recense `Properties`, `Secrets`, `EndpointSchemes` et `ReferencedBeans`. Les identifiants codés en
+dur dans les URIs sont masqués et aucune valeur de secret résolue n'apparaît jamais dans le graphe.
+
 ## Non supporté
 
 Les entrées de premier niveau `beans`, `routeConfiguration`, `routeTemplate`, `rest`, `intercept` et `onException`

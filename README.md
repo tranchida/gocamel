@@ -173,8 +173,12 @@ if _, err := yamldsl.LoadRoutesFromFile(ctx, "routes.yaml"); err != nil {
 ctx.Start()
 ```
 
-Errors point at the YAML line and column, and loading is all-or-nothing. See the
-[YAML DSL page](hugo-site/content/en/yaml-dsl.md) for the list of supported steps.
+Errors point at the YAML line and column (as `*yamldsl.ParseError`), and loading is
+all-or-nothing. Pass `yamldsl.WithPropertyResolver` / `yamldsl.WithSecretResolver`
+to resolve `{{prop:...}}` and `{{secret:...}}` placeholders without exposing secrets
+in logs, errors, or URIs, and call `yamldsl.ParseAndValidate` / `yamldsl.ParseGraph`
+for dry-run validation and read-only route graph export (`RouteSpec.FlowGraph()`).
+See the [YAML DSL page](hugo-site/content/en/yaml-dsl.md) for the full reference.
 
 ## 📝 Simple Language Examples
 
@@ -211,7 +215,7 @@ EndChoice()
 | **SMB**        | Windows/Samba shares          |
 | **Direct**     | In-memory synchronous routing |
 | **SEDA**       | In-memory asynchronous queue  |
-| **NATS**       | Asynchronous event messaging  |
+| **NATS**       | Asynchronous event messaging (Core NATS `nats:` and JetStream `nats-js:` / `jetstream=true` with durable Pull consumers, `PubAck`, `Nats-Msg-Id` deduplication, retries, and DLQ) |
 | **Redis**      | Commands & Pub/Sub messaging  |
 | **Go Channel** | Native Go channel integration |
 | **Timer/Cron** | Scheduled triggers            |
