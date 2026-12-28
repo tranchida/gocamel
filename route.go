@@ -92,7 +92,8 @@ type Route struct {
 	started        bool
 	starting       bool                 // guarded by startLock
 	stopping       bool                 // guarded by startLock
-	startLock      sync.RWMutex         // Protects started, starting and stopping.
+	state          RouteState           // guarded by startLock; "" means RouteStateStopped
+	startLock      sync.RWMutex         // Protects started, starting, stopping and state.
 	err            error                // Accumulated during construction, surfaced at Start().
 	errorHandler   ErrorHandler         // Error handler for this route (nil means propagate).
 	onExceptions   []*onExceptionClause // OnException clauses in declaration order; read-only once started.
@@ -111,19 +112,66 @@ type Route struct {
 type RouteInterceptor func(route *Route, next func(*Exchange) error) func(*Exchange) error
 
 // Intercept adds an interceptor around the route's processing. Interceptors
-// run in registration order: the first added is the outermost. Like the rest
-// of the route DSL, Intercept must be called before the route starts.
+// run in registration order: the first added is the outermost (inside any
+// global interceptors registered on the CamelContext). Like the rest of the
+// route DSL, Intercept must be called before the route starts.
 func (r *Route) Intercept(interceptor RouteInterceptor) *Route {
 	if interceptor == nil {
 		return r
 	}
 	r.interceptors = append(r.interceptors, interceptor)
+	r.rebuildProcessChain()
+	return r
+}
+
+// rebuildProcessChain compiles the effective interceptor chain: CamelContext
+// global interceptors outermost (in registration order), followed by
+// route-specific interceptors, wrapping r.doProcess.
+func (r *Route) rebuildProcessChain() {
+	var globals []RouteInterceptor
+	if r.context != nil {
+		globals = r.context.globalInterceptorsSnapshot()
+	}
+	if len(globals) == 0 && len(r.interceptors) == 0 {
+		r.process = nil
+		return
+	}
 	chain := r.doProcess
 	for i := len(r.interceptors) - 1; i >= 0; i-- {
 		chain = r.interceptors[i](r, chain)
 	}
+	for i := len(globals) - 1; i >= 0; i-- {
+		chain = globals[i](r, chain)
+	}
 	r.process = chain
-	return r
+}
+
+func (r *Route) currentStateLocked() RouteState {
+	if r.state == "" {
+		return RouteStateStopped
+	}
+	return r.state
+}
+
+// State returns the current lifecycle state of the route.
+func (r *Route) State() RouteState {
+	r.startLock.RLock()
+	defer r.startLock.RUnlock()
+	return r.currentStateLocked()
+}
+
+func (r *Route) emitStateChange(oldState, newState RouteState, err error) {
+	if r.context == nil {
+		return
+	}
+	r.context.notifyRouteState(RouteStateEvent{
+		RouteID:   r.getID(),
+		Route:     r,
+		OldState:  oldState,
+		NewState:  newState,
+		Err:       err,
+		Timestamp: time.Now(),
+	})
 }
 
 // lazyProducer is a Processor that initialises its underlying Producer on
@@ -470,35 +518,45 @@ func (r *Route) Validate() error {
 	return errors.Join(errs...)
 }
 
-func (r *Route) beginStart() error {
+func (r *Route) beginStart() (RouteState, error) {
 	if r.context != nil {
 		r.context.routesLock.RLock()
 		defer r.context.routesLock.RUnlock()
 		if !r.context.hasRouteLocked(r) {
-			return fmt.Errorf("route %s is not attached to context", r.ID)
+			return "", fmt.Errorf("route %s is not attached to context", r.ID)
 		}
 	}
 	r.startLock.Lock()
 	defer r.startLock.Unlock()
 	if r.started || r.starting || r.stopping {
-		return fmt.Errorf("route is already started or changing lifecycle state")
+		return "", fmt.Errorf("route is already started or changing lifecycle state")
 	}
+	prev := r.currentStateLocked()
 	r.starting = true
-	return nil
+	r.state = RouteStateStarting
+	return prev, nil
 }
 
 // Start starts the route.
-func (r *Route) Start(ctx context.Context) error {
-	if err := r.beginStart(); err != nil {
+func (r *Route) Start(ctx context.Context) (startErr error) {
+	prevState, err := r.beginStart()
+	if err != nil {
 		return err
 	}
+	r.emitStateChange(prevState, RouteStateStarting, nil)
 
 	ok := false
 	defer func() {
+		newState := RouteStateStarted
+		if !ok {
+			newState = RouteStateFailed
+		}
 		r.startLock.Lock()
 		r.starting = false
 		r.started = ok
+		r.state = newState
 		r.startLock.Unlock()
+		r.emitStateChange(RouteStateStarting, newState, startErr)
 	}()
 	if r.err != nil {
 		return r.err
@@ -506,6 +564,9 @@ func (r *Route) Start(ctx context.Context) error {
 	if r.from == nil {
 		return fmt.Errorf("no source endpoint defined")
 	}
+	// Compile global + route-level interceptors now that ID, Description, and
+	// Group are finalized and before any consumer goroutine can call Process.
+	r.rebuildProcessChain()
 	consumer, err := r.from.CreateConsumer(r)
 	if err != nil {
 		return fmt.Errorf("error creating consumer: %w", err)
@@ -540,7 +601,7 @@ func (r *Route) Start(ctx context.Context) error {
 // Stop stops the route. All resources (consumer, producers, stoppable
 // processors) are stopped even if some fail; errors are collected and
 // returned combined so one failing producer cannot leak the others.
-func (r *Route) Stop() error {
+func (r *Route) Stop() (stopErr error) {
 	r.startLock.Lock()
 	if r.starting || r.stopping {
 		r.startLock.Unlock()
@@ -550,13 +611,19 @@ func (r *Route) Stop() error {
 		r.startLock.Unlock()
 		return nil
 	}
+	prevState := r.currentStateLocked()
 	r.stopping = true
+	r.state = RouteStateStopping
 	r.startLock.Unlock()
+	r.emitStateChange(prevState, RouteStateStopping, nil)
+
 	defer func() {
 		r.startLock.Lock()
 		r.started = false
 		r.stopping = false
+		r.state = RouteStateStopped
 		r.startLock.Unlock()
+		r.emitStateChange(RouteStateStopping, RouteStateStopped, stopErr)
 	}()
 	var errs []error
 

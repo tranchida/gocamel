@@ -23,8 +23,44 @@ type CamelContext struct {
 	routeCounter      int
 	usedRouteIDs      map[string]int // refcounts of assigned route IDs; guarded by routesLock
 	producerCache     *ProducerCache
-	mgmtLock          sync.Mutex
-	managementServers []*ManagementServer
+	mgmtLock            sync.Mutex
+	managementServers   []*ManagementServer
+	interceptorsLock    sync.RWMutex // Protects globalInterceptors
+	globalInterceptors  []RouteInterceptor
+	listenersLock       sync.RWMutex // Protects routeStateListeners and nextListenerID
+	routeStateListeners []routeStateEntry
+	nextListenerID      uint64
+}
+
+// RouteState represents the lifecycle state of a Route.
+type RouteState string
+
+const (
+	RouteStateStarting RouteState = "starting"
+	RouteStateStarted  RouteState = "started"
+	RouteStateStopping RouteState = "stopping"
+	RouteStateStopped  RouteState = "stopped"
+	RouteStateFailed   RouteState = "failed"
+)
+
+// RouteStateEvent describes a lifecycle state transition of a Route.
+type RouteStateEvent struct {
+	RouteID   string
+	Route     *Route
+	OldState  RouteState
+	NewState  RouteState
+	Err       error
+	Timestamp time.Time
+}
+
+// RouteStateListener is notified synchronously whenever a route attached to a
+// CamelContext changes lifecycle state. Listeners must not call back into
+// Route.Start/Stop or CamelContext.Start/Stop on the same goroutine.
+type RouteStateListener func(event RouteStateEvent)
+
+type routeStateEntry struct {
+	id uint64
+	fn RouteStateListener
 }
 
 // NewCamelContext creates a new CamelContext instance
@@ -94,7 +130,94 @@ func (c *CamelContext) AddRoute(route *Route) {
 	}
 
 	c.claimRouteIDLocked(route.ID)
+	if route.context == nil {
+		route.context = c
+	}
 	c.routes = append(c.routes, route)
+}
+
+// AddGlobalInterceptor registers a RouteInterceptor applied to every route in
+// this CamelContext. Global interceptors wrap route-level interceptors
+// (Route.Intercept) in registration order: the first global interceptor added
+// is the outermost wrapper.
+//
+// Interceptors registered before Route.Start() (or CamelContext.Start()) take
+// effect automatically, including for routes loaded via YAML DSL or added at
+// runtime during hot-reload. Nil interceptors are ignored.
+func (c *CamelContext) AddGlobalInterceptor(interceptor RouteInterceptor) {
+	if interceptor == nil {
+		return
+	}
+	c.interceptorsLock.Lock()
+	c.globalInterceptors = append(c.globalInterceptors, interceptor)
+	c.interceptorsLock.Unlock()
+}
+
+// globalInterceptorsSnapshot returns a copy of the registered global
+// interceptors without holding interceptorsLock during chain construction.
+func (c *CamelContext) globalInterceptorsSnapshot() []RouteInterceptor {
+	c.interceptorsLock.RLock()
+	defer c.interceptorsLock.RUnlock()
+	if len(c.globalInterceptors) == 0 {
+		return nil
+	}
+	out := make([]RouteInterceptor, len(c.globalInterceptors))
+	copy(out, c.globalInterceptors)
+	return out
+}
+
+// OnRouteStateChange registers a listener notified whenever a route in this
+// context transitions between lifecycle states (starting, started, stopping,
+// stopped, failed). It returns an idempotent unsubscribe function.
+//
+// Notifications run outside internal lifecycle locks and are panic-recovered
+// so a failing listener cannot disrupt Start, Stop, or rollback.
+func (c *CamelContext) OnRouteStateChange(listener RouteStateListener) func() {
+	if listener == nil {
+		return func() {}
+	}
+	c.listenersLock.Lock()
+	c.nextListenerID++
+	id := c.nextListenerID
+	c.routeStateListeners = append(c.routeStateListeners, routeStateEntry{
+		id: id,
+		fn: listener,
+	})
+	c.listenersLock.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.listenersLock.Lock()
+			for i, entry := range c.routeStateListeners {
+				if entry.id == id {
+					c.routeStateListeners = append(c.routeStateListeners[:i], c.routeStateListeners[i+1:]...)
+					break
+				}
+			}
+			c.listenersLock.Unlock()
+		})
+	}
+}
+
+func (c *CamelContext) notifyRouteState(event RouteStateEvent) {
+	c.listenersLock.RLock()
+	if len(c.routeStateListeners) == 0 {
+		c.listenersLock.RUnlock()
+		return
+	}
+	listeners := make([]RouteStateListener, len(c.routeStateListeners))
+	for i, entry := range c.routeStateListeners {
+		listeners[i] = entry.fn
+	}
+	c.listenersLock.RUnlock()
+
+	for _, fn := range listeners {
+		_ = safeProcess(func() error {
+			fn(event)
+			return nil
+		})
+	}
 }
 
 func (c *CamelContext) claimRouteIDLocked(id string) {

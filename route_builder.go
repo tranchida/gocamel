@@ -427,6 +427,9 @@ func (b *RouteBuilder) Build() (*Route, error) {
 		}
 		return nil, err
 	}
+	// Compile any global interceptors already registered on the context so
+	// direct route.Process() calls in tests observe them even before Start().
+	b.route.rebuildProcessChain()
 	return b.route, nil
 }
 
