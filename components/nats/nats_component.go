@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	gocamel "github.com/tranchida/gocamel"
 )
@@ -21,81 +22,323 @@ const (
 	CamelNATSSubject = "CamelNATSSubject"
 )
 
-// NATSComponent represents the Camel NATS component.
-type NATSComponent struct{}
+// NATSComponent represents the Camel NATS component. It supports both Core NATS
+// ("nats:") and NATS JetStream ("nats-js:" or "nats:?jetstream=true").
+type NATSComponent struct {
+	mu               sync.RWMutex // Protects defaultServers, defaultConn and dialOpts.
+	defaultJetStream bool
+	defaultServers   string
+	defaultConn      *nats.Conn
+	dialOpts         []nats.Option
+}
 
 // NewNATSComponent creates a new NATSComponent instance.
+// Register it under both "nats" and "nats-js" to support Core NATS and
+// JetStream schemes with shared defaults.
 func NewNATSComponent() *NATSComponent {
 	return &NATSComponent{}
+}
+
+// NewJetStreamComponent creates a NATSComponent that enables JetStream by
+// default regardless of the scheme name it is registered under.
+func NewJetStreamComponent() *NATSComponent {
+	return &NATSComponent{defaultJetStream: true}
+}
+
+// SetDefaultServers sets the fallback NATS server URL(s) used when an endpoint
+// URI does not specify the servers option.
+func (c *NATSComponent) SetDefaultServers(servers string) *NATSComponent {
+	c.mu.Lock()
+	c.defaultServers = servers
+	c.mu.Unlock()
+	return c
+}
+
+// SetDefaultConn configures an externally managed *nats.Conn reused by
+// endpoints that do not specify custom servers or credentials. The component
+// never closes an externally supplied connection.
+func (c *NATSComponent) SetDefaultConn(conn *nats.Conn) *NATSComponent {
+	c.mu.Lock()
+	c.defaultConn = conn
+	c.mu.Unlock()
+	return c
+}
+
+// SetDialOptions configures additional nats.Option values (TLS, NKey, JWT,
+// credentials, reconnect policies) applied when opening new connections.
+func (c *NATSComponent) SetDialOptions(opts ...nats.Option) *NATSComponent {
+	c.mu.Lock()
+	c.dialOpts = append([]nats.Option(nil), opts...)
+	c.mu.Unlock()
+	return c
 }
 
 // CreateEndpoint creates a new NATSEndpoint from a URI.
 // Example URIs:
 //
-//	nats:news?servers=nats://localhost:4222
-//	nats:orders
+//	nats://orders?servers=nats://localhost:4222
+//	nats:orders?queueGroup=workers
+//	nats-js:siroq.msg.orders.ingest?stream=SIROQ_MSG&durable=orders-worker&maxDeliver=3&nakDelay=100ms&dlqSubject=siroq.dlq.orders.ingest
+//	nats-js:siroq.msg.orders.>?stream=SIROQ_MSG&durable=orders-all
+//	nats://orders?jetstream=true&stream=ORDERS&durable=worker
 //
 // Options:
 //
-//	subject             Default subject (otherwise taken from host + path)
-//	servers             Comma-separated NATS server URLs (default: nats.DefaultURL)
-//	allowHeaderOverride true to let the CamelNATSSubject header replace the
-//	                    configured subject (default: false — see NATSProducer.Send)
+//	subject             Default subject (otherwise taken from host+path or opaque)
+//	servers             Comma-separated NATS server URLs (default: component default or nats.DefaultURL)
+//	token               Optional NATS authentication token (masked in URI() and logs)
+//	queueGroup          Core NATS queue group; in JetStream Pull mode, alias for durable when durable is unset
+//	jetstream           true to enable JetStream on "nats:" URIs (always true for "nats-js:")
+//	stream              JetStream stream name (Consumer: auto-resolved if empty; Producer: WithExpectStream)
+//	durable             JetStream durable Pull consumer name
+//	ackPolicy           auto (default, settled via UnitOfWork) or manual (via GetJetStreamAck)
+//	doubleAck           true to use DoubleAck when settling automatically (default: false)
+//	maxDeliver          Maximum JetStream delivery attempts (>0; 0 keeps server default -1)
+//	ackWait             JetStream AckWait duration or ms (0 keeps server default 30s)
+//	nakDelay            Delay for NakWithDelay on transient failure (0 = immediate Nak)
+//	maxAckPending       Maximum unacknowledged in-flight messages on the consumer
+//	prefetch            Client pull buffer size (PullMaxMessages, default: 1)
+//	deliverPolicy       all (default), last, new, or lastPerSubject
+//	msgIdHeader         Exchange header mapped to Nats-Msg-Id for JetStream deduplication
+//	dlqSubject          JetStream subject to publish failed messages after maxDeliver (requires maxDeliver > 0)
+//	dlqStream           Optional expected stream name for DLQ publishing
+//	publishTimeout      Timeout for synchronous JetStream publishes when Exchange.Context has no deadline (default: 5s)
+//	forwardHeaders      Comma-separated allowlist of outbound exchange headers
+//	allowHeaderOverride true to let CamelNATSSubject override the configured subject (default: false)
 func (c *NATSComponent) CreateEndpoint(uri string) (gocamel.Endpoint, error) {
 	u, err := gocamel.ParseURI(uri)
 	if err != nil {
 		return nil, fmt.Errorf("invalid NATS URI: %w", err)
 	}
 
-	// SEDA-like subject identification: host + path.
+	c.mu.RLock()
+	defaultServers := c.defaultServers
+	defaultConn := c.defaultConn
+	dialOpts := append([]nats.Option(nil), c.dialOpts...)
+	defaultJS := c.defaultJetStream
+	c.mu.RUnlock()
+
+	// Subject identification: host + path (trimming leading '/' when host is
+	// empty), then opaque (supports NATS wildcards '*' and '>' without URL
+	// host validation errors), then explicit ?subject= parameter.
 	subject := u.Host + u.Path
+	if u.Host == "" && strings.HasPrefix(u.Path, "/") {
+		subject = strings.TrimPrefix(u.Path, "/")
+	}
 	if subject == "" {
 		subject = u.Opaque
 	}
 	if subject == "" {
 		subject = gocamel.GetConfigValue(u, "subject")
 	}
+	if subject != "" {
+		if err := validateNATSSubject(subject, true); err != nil {
+			return nil, fmt.Errorf("nats: invalid subject: %w", err)
+		}
+	}
+
+	isJSScheme := defaultJS || strings.EqualFold(u.Scheme, "nats-js")
+	jsEnabled := isJSScheme
+	if v := gocamel.GetConfigValue(u, "jetstream"); v != "" {
+		b, parseErr := strconv.ParseBool(v)
+		if parseErr != nil {
+			return nil, fmt.Errorf("nats: invalid jetstream value %q: %w", v, parseErr)
+		}
+		if isJSScheme && !b {
+			return nil, fmt.Errorf("nats: jetstream=false is not allowed with %s scheme", u.Scheme)
+		}
+		jsEnabled = b
+	}
 
 	servers := gocamel.GetConfigValue(u, "servers")
+	token := gocamel.GetConfigValue(u, "token")
+	var externalConn *nats.Conn
+	if servers == "" && token == "" && defaultConn != nil {
+		externalConn = defaultConn
+	}
 	if servers == "" {
-		servers = nats.DefaultURL // "nats://127.0.0.1:4222"
+		if defaultServers != "" {
+			servers = defaultServers
+		} else {
+			servers = nats.DefaultURL // "nats://127.0.0.1:4222"
+		}
 	}
 
 	allowHeaderOverride := false
 	if v := gocamel.GetConfigValue(u, "allowHeaderOverride"); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			allowHeaderOverride = b
+		b, parseErr := strconv.ParseBool(v)
+		if parseErr != nil {
+			return nil, fmt.Errorf("nats: invalid allowHeaderOverride value %q: %w", v, parseErr)
+		}
+		allowHeaderOverride = b
+	}
+
+	queueGroup := gocamel.GetConfigValue(u, "queueGroup")
+	stream := gocamel.GetConfigValue(u, "stream")
+	durable := gocamel.GetConfigValue(u, "durable")
+	msgIdHeader := gocamel.GetConfigValue(u, "msgIdHeader")
+	dlqSubject := gocamel.GetConfigValue(u, "dlqSubject")
+	dlqStream := gocamel.GetConfigValue(u, "dlqStream")
+
+	ackPolicy, err := parseAckPolicy(gocamel.GetConfigValue(u, "ackPolicy"))
+	if err != nil {
+		return nil, err
+	}
+	deliverPolicy, err := parseDeliverPolicy(gocamel.GetConfigValue(u, "deliverPolicy"))
+	if err != nil {
+		return nil, err
+	}
+
+	doubleAck := false
+	if v := gocamel.GetConfigValue(u, "doubleAck"); v != "" {
+		b, parseErr := strconv.ParseBool(v)
+		if parseErr != nil {
+			return nil, fmt.Errorf("nats: invalid doubleAck value %q: %w", v, parseErr)
+		}
+		doubleAck = b
+	}
+
+	maxDeliver := 0
+	if v := gocamel.GetConfigValue(u, "maxDeliver"); v != "" {
+		n, parseErr := strconv.Atoi(v)
+		if parseErr != nil || n < -1 {
+			return nil, fmt.Errorf("nats: invalid maxDeliver %q: must be an integer >= -1", v)
+		}
+		maxDeliver = n
+	}
+
+	maxAckPending := 0
+	if v := gocamel.GetConfigValue(u, "maxAckPending"); v != "" {
+		n, parseErr := strconv.Atoi(v)
+		if parseErr != nil || n < -1 {
+			return nil, fmt.Errorf("nats: invalid maxAckPending %q: must be an integer >= -1", v)
+		}
+		maxAckPending = n
+	}
+
+	prefetch := defaultPrefetch
+	if v := gocamel.GetConfigValue(u, "prefetch"); v != "" {
+		n, parseErr := strconv.Atoi(v)
+		if parseErr != nil || n <= 0 {
+			return nil, fmt.Errorf("nats: invalid prefetch %q: must be a positive integer", v)
+		}
+		prefetch = n
+	}
+
+	ackWait, err := parseDurationOption(u, "ackWait", 0)
+	if err != nil {
+		return nil, err
+	}
+	nakDelay, err := parseDurationOption(u, "nakDelay", 0)
+	if err != nil {
+		return nil, err
+	}
+	publishTimeout, err := parseDurationOption(u, "publishTimeout", defaultPublishTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if publishTimeout <= 0 {
+		return nil, fmt.Errorf("nats: publishTimeout must be positive")
+	}
+
+	if err := validateNATSName("stream", stream); err != nil {
+		return nil, err
+	}
+	if err := validateNATSName("durable", durable); err != nil {
+		return nil, err
+	}
+	if err := validateNATSName("dlqStream", dlqStream); err != nil {
+		return nil, err
+	}
+	if jsEnabled {
+		if err := validateNATSName("queueGroup", queueGroup); err != nil {
+			return nil, err
+		}
+		if durable != "" && queueGroup != "" && durable != queueGroup {
+			return nil, fmt.Errorf("nats jetstream: durable (%q) and queueGroup (%q) cannot differ; pull consumers load-balance by sharing the same durable name", durable, queueGroup)
+		}
+		if dlqSubject != "" {
+			if err := validateNATSSubject(dlqSubject, false); err != nil {
+				return nil, fmt.Errorf("nats jetstream: invalid dlqSubject: %w", err)
+			}
+			if maxDeliver <= 0 {
+				return nil, fmt.Errorf("nats jetstream: dlqSubject %q requires maxDeliver > 0", dlqSubject)
+			}
 		}
 	}
 
 	return &NATSEndpoint{
 		uri:                 uri,
 		servers:             servers,
+		token:               token,
 		subject:             subject,
+		queueGroup:          queueGroup,
 		allowHeaderOverride: allowHeaderOverride,
+		forwardHeaders:      parseForwardHeaders(gocamel.GetConfigValue(u, "forwardHeaders")),
+		jetstream:           jsEnabled,
+		stream:              stream,
+		durable:             durable,
+		ackPolicy:           ackPolicy,
+		doubleAck:           doubleAck,
+		maxDeliver:          maxDeliver,
+		ackWait:             ackWait,
+		nakDelay:            nakDelay,
+		maxAckPending:       maxAckPending,
+		prefetch:            prefetch,
+		deliverPolicy:       deliverPolicy,
+		msgIdHeader:         msgIdHeader,
+		dlqSubject:          dlqSubject,
+		dlqStream:           dlqStream,
+		publishTimeout:      publishTimeout,
+		externalConn:        externalConn,
+		dialOpts:            dialOpts,
 	}, nil
 }
 
-// NATSEndpoint represents a NATS endpoint.
+// NATSEndpoint represents a NATS (Core or JetStream) endpoint.
 type NATSEndpoint struct {
 	uri                 string
 	servers             string
+	token               string
 	subject             string
+	queueGroup          string
 	allowHeaderOverride bool // opt-in: the CamelNATSSubject header may override the subject
-	conn                *nats.Conn
-	connUsers           int
-	consumer            *NATSConsumer
-	mu                  sync.Mutex
+	forwardHeaders      map[string]bool
+
+	// JetStream configuration
+	jetstream      bool
+	stream         string
+	durable        string
+	ackPolicy      AckPolicy
+	doubleAck      bool
+	maxDeliver     int
+	ackWait        time.Duration
+	nakDelay       time.Duration
+	maxAckPending  int
+	prefetch       int
+	deliverPolicy  jetstream.DeliverPolicy
+	msgIdHeader    string
+	dlqSubject     string
+	dlqStream      string
+	publishTimeout time.Duration
+
+	externalConn *nats.Conn    // externally owned; never closed by closeConn
+	dialOpts     []nats.Option // optional dial options from NATSComponent
+
+	conn      *nats.Conn
+	connUsers int
+	consumer  *NATSConsumer
+	mu        sync.Mutex // Protects conn, connUsers and consumer.
 }
 
 // closeConn decrements the active user count and closes the endpoint's shared
-// NATS connection when the last user releases it.
+// internally-managed NATS connection when the last user releases it.
 func (e *NATSEndpoint) closeConn() {
 	e.mu.Lock()
 	if e.connUsers > 0 {
 		e.connUsers--
 	}
-	if e.connUsers > 0 || e.conn == nil {
+	if e.externalConn != nil || e.connUsers > 0 || e.conn == nil {
 		e.mu.Unlock()
 		return
 	}
@@ -106,9 +349,42 @@ func (e *NATSEndpoint) closeConn() {
 	conn.Close()
 }
 
+// flushConn flushes pending outbound NATS frames (such as final JetStream
+// Ack/Nak/Term messages) before closing the connection.
+func (e *NATSEndpoint) flushConn(timeout time.Duration) {
+	e.mu.Lock()
+	conn := e.externalConn
+	if conn == nil {
+		conn = e.conn
+	}
+	e.mu.Unlock()
+	if conn != nil && !conn.IsClosed() {
+		_ = conn.FlushTimeout(timeout)
+	}
+}
+
+func (e *NATSEndpoint) connectOptions() []nats.Option {
+	opts := make([]nats.Option, 0, len(e.dialOpts)+1)
+	opts = append(opts, e.dialOpts...)
+	if e.token != "" {
+		opts = append(opts, nats.Token(e.token))
+	}
+	return opts
+}
+
 // acquireConn returns the shared live NATS connection or connects outside e.mu
 // so slow or stalled brokers never block Send, Stop, or concurrent callers.
 func (e *NATSEndpoint) acquireConn(ctx context.Context) (*nats.Conn, error) {
+	if e.externalConn != nil {
+		if e.externalConn.IsClosed() {
+			return nil, errors.New("nats: externally managed connection is closed")
+		}
+		e.mu.Lock()
+		e.connUsers++
+		e.mu.Unlock()
+		return e.externalConn, nil
+	}
+
 	e.mu.Lock()
 	if conn := e.conn; conn != nil && !conn.IsClosed() {
 		e.connUsers++
@@ -117,7 +393,7 @@ func (e *NATSEndpoint) acquireConn(ctx context.Context) (*nats.Conn, error) {
 	}
 	e.mu.Unlock()
 
-	newConn, err := connectNATS(ctx, e.servers)
+	newConn, err := connectNATS(ctx, e.servers, e.connectOptions()...)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +416,13 @@ func (e *NATSEndpoint) acquireConn(ctx context.Context) (*nats.Conn, error) {
 // two minutes. The connection is established outside the endpoint lock so that
 // a slow broker does not block the other users or Stop.
 func (e *NATSEndpoint) liveConn(ctx context.Context) (*nats.Conn, error) {
+	if e.externalConn != nil {
+		if e.externalConn.IsClosed() {
+			return nil, errors.New("nats: externally managed connection is closed")
+		}
+		return e.externalConn, nil
+	}
+
 	e.mu.Lock()
 	conn := e.conn
 	e.mu.Unlock()
@@ -147,7 +430,7 @@ func (e *NATSEndpoint) liveConn(ctx context.Context) (*nats.Conn, error) {
 		return conn, nil
 	}
 
-	newConn, err := connectNATS(ctx, e.servers)
+	newConn, err := connectNATS(ctx, e.servers, e.connectOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("nats reconnect failed: %w", err)
 	}
@@ -247,7 +530,7 @@ func (d *contextDialer) abort() {
 	}
 }
 
-func connectNATS(ctx context.Context, servers string) (*nats.Conn, error) {
+func connectNATS(ctx context.Context, servers string, extraOpts ...nats.Option) (*nats.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -259,7 +542,10 @@ func connectNATS(ctx context.Context, servers string) (*nats.Conn, error) {
 		dialer: net.Dialer{Timeout: nats.DefaultTimeout},
 	}
 	stopAbort := context.AfterFunc(ctx, dialer.abort)
-	conn, err := nats.Connect(servers, nats.SetCustomDialer(dialer))
+	opts := make([]nats.Option, 0, len(extraOpts)+1)
+	opts = append(opts, extraOpts...)
+	opts = append(opts, nats.SetCustomDialer(dialer))
+	conn, err := nats.Connect(servers, opts...)
 	if !stopAbort() || ctx.Err() != nil {
 		dialer.abort()
 		if conn != nil {
@@ -573,17 +859,36 @@ func (p *NATSProducer) Send(exchange *gocamel.Exchange) error {
 	if subject == "" {
 		return fmt.Errorf("nats: subject is required to publish a message")
 	}
+	if err := validateNATSSubject(subject, false); err != nil {
+		return fmt.Errorf("nats: invalid subject: %w", err)
+	}
 
 	payload, err := gocamel.PayloadBytes(exchange.In.GetBody())
 	if err != nil {
 		return fmt.Errorf("nats: %w", err)
+	}
+	hdr, err := buildOutboundHeaders(exchange, p.endpoint.forwardHeaders)
+	if err != nil {
+		return err
 	}
 	conn, err := p.endpoint.liveConn(exchange.Context)
 	if err != nil {
 		return fmt.Errorf("nats producer: %w", err)
 	}
 
-	err = conn.Publish(subject, payload)
+	if p.endpoint.jetstream {
+		return p.sendJetStream(exchange, conn, subject, payload, hdr)
+	}
+
+	if len(hdr) > 0 {
+		err = conn.PublishMsg(&nats.Msg{
+			Subject: subject,
+			Data:    payload,
+			Header:  hdr,
+		})
+	} else {
+		err = conn.Publish(subject, payload)
+	}
 	if err != nil {
 		return fmt.Errorf("nats publish error on subject %q: %w", subject, err)
 	}
@@ -597,14 +902,15 @@ const (
 	maxRetryDelay = 5 * time.Second
 )
 
-// NATSConsumer subscribes to a NATS subject.
+// NATSConsumer subscribes to a NATS subject (Core NATS or JetStream).
 type NATSConsumer struct {
 	endpoint  *NATSEndpoint
 	processor gocamel.Processor
 	gate      lifecycleGate
-	subLock   sync.Mutex // Protects sub, replaced by run on resubscription
+	subLock   sync.Mutex // Protects sub and jsIter, replaced on resubscription.
 	sub       *nats.Subscription
-	mu        sync.Mutex
+	jsIter    jetstream.MessagesContext
+	mu        sync.Mutex // Protects started and cancel.
 	started   bool
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
@@ -616,7 +922,15 @@ func (c *NATSConsumer) subscription() *nats.Subscription {
 	return c.sub
 }
 
-// Start opens NATS connection, subscribes to subject and handles incoming messages.
+func (c *NATSConsumer) coreSubscribe(conn *nats.Conn) (*nats.Subscription, error) {
+	if c.endpoint.queueGroup != "" {
+		return conn.QueueSubscribeSync(c.endpoint.subject, c.endpoint.queueGroup)
+	}
+	return conn.SubscribeSync(c.endpoint.subject)
+}
+
+// Start opens NATS connection, subscribes to subject (Core or JetStream) and
+// handles incoming messages.
 func (c *NATSConsumer) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -632,8 +946,11 @@ func (c *NATSConsumer) Start(ctx context.Context) error {
 	}
 	c.mu.Unlock()
 
-	if c.endpoint.subject == "" {
+	if !c.endpoint.jetstream && c.endpoint.subject == "" {
 		return fmt.Errorf("nats consumer: subject is required to subscribe")
+	}
+	if c.endpoint.jetstream && c.endpoint.stream == "" && c.endpoint.subject == "" {
+		return fmt.Errorf("nats jetstream consumer: stream or subject is required to subscribe")
 	}
 
 	c.endpoint.mu.Lock()
@@ -648,7 +965,37 @@ func (c *NATSConsumer) Start(ctx context.Context) error {
 		return fmt.Errorf("nats consumer connect failed: %w", err)
 	}
 
-	sub, err := conn.SubscribeSync(c.endpoint.subject)
+	if c.endpoint.jetstream {
+		js, iter, attachErr := c.attachJetStream(ctx, conn)
+		if attachErr != nil {
+			c.endpoint.closeConn()
+			return attachErr
+		}
+		pullCtx, pullCancel := context.WithCancel(ctx)
+
+		c.endpoint.mu.Lock()
+		if c.endpoint.consumer != nil && c.endpoint.consumer != c {
+			c.endpoint.mu.Unlock()
+			pullCancel()
+			iter.Stop()
+			c.endpoint.closeConn()
+			return fmt.Errorf("multiple consumers for the same NATS endpoint are not allowed: %s", c.endpoint.URI())
+		}
+		c.endpoint.consumer = c
+		c.endpoint.mu.Unlock()
+
+		c.setJSIterator(iter)
+		c.mu.Lock()
+		c.cancel = pullCancel
+		c.started = true
+		c.wg.Add(1)
+		c.mu.Unlock()
+
+		go c.runJetStream(ctx, pullCtx, js)
+		return nil
+	}
+
+	sub, err := c.coreSubscribe(conn)
 	if err != nil {
 		c.endpoint.closeConn()
 		return fmt.Errorf("nats subscription failed: %w", err)
@@ -682,8 +1029,8 @@ func (c *NATSConsumer) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop unsubscribes and releases the endpoint's shared NATS connection. The
-// connection is closed via closeConn when the last user releases it.
+// Stop unsubscribes, waits for in-flight exchanges and final acknowledgements
+// to flush, and releases the endpoint's shared NATS connection.
 func (c *NATSConsumer) Stop() error {
 	c.gate.acquire()
 	defer c.gate.release()
@@ -705,13 +1052,27 @@ func (c *NATSConsumer) Stop() error {
 	if cancel != nil {
 		cancel()
 	}
-	// Unsubscribing wakes run up from NextMsg instead of waiting for its timeout.
+	// Stop pulling/receiving new messages immediately while letting any
+	// in-flight exchange finish processing and settle its UnitOfWork.
 	if sub := c.subscription(); sub != nil {
 		_ = sub.Unsubscribe()
 	}
+	if iter := c.jsIterator(); iter != nil {
+		iter.Stop()
+	}
 	c.wg.Wait()
 
+	// Ensure final JetStream Ack/Nak/Term frames leave the client buffer
+	// before closing the underlying NATS connection.
+	if c.endpoint.jetstream {
+		c.endpoint.flushConn(defaultStopFlushWait)
+	}
 	c.endpoint.closeConn()
+
+	c.subLock.Lock()
+	c.sub = nil
+	c.jsIter = nil
+	c.subLock.Unlock()
 
 	c.endpoint.mu.Lock()
 	if c.endpoint.consumer == c {
@@ -763,8 +1124,12 @@ func (c *NATSConsumer) run(ctx context.Context) {
 		failures = 0
 
 		exchange := gocamel.NewExchange(ctx)
-		exchange.In.SetBody(msg.Data)
+		exchange.In.SetBody(append([]byte(nil), msg.Data...))
+		copyInboundHeaders(exchange, msg.Header)
 		exchange.In.SetHeader(CamelNATSSubject, msg.Subject)
+		if msg.Reply != "" {
+			exchange.In.SetHeader(CamelNATSReplyTo, msg.Reply)
+		}
 
 		if err := gocamel.CompleteExchange(exchange, gocamel.ProcessSafely(c.processor, exchange)); err != nil {
 			gocamel.LogError("nats consumer processing error",
@@ -788,7 +1153,7 @@ func (c *NATSConsumer) resubscribe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sub, err := conn.SubscribeSync(c.endpoint.subject)
+	sub, err := c.coreSubscribe(conn)
 	if err != nil {
 		return fmt.Errorf("nats subscription to %q failed: %w", c.endpoint.subject, err)
 	}
