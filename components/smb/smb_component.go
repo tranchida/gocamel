@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 
 	gocamel "github.com/tranchida/gocamel"
 )
@@ -272,7 +272,7 @@ func (e *SMBEndpoint) connectWithDial(ctx context.Context, onDial func(net.Conn)
 		},
 	}
 
-	session, err := d.DialContext(handshakeCtx, tcp)
+	session, err := d.DialConn(handshakeCtx, tcp, host)
 	if err != nil {
 		stopHandshakeWatch()
 		_ = tcp.Close()
