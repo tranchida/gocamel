@@ -4,6 +4,30 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v1.3.0] - 2026-12-28
+
+Feature release adding NATS JetStream support (durable Pull consumers, explicit/automatic acknowledgements, deduplication and DLQ), YAML DSL placeholders, secret resolution, dry-run validation and route graph export, core global interceptors and route lifecycle state events, and migrating `components/smb` to the maintained `cloudsoda/go-smb2` fork. No breaking change. Every component, DSL and observability module at v1.3.0 requires core v1.3.0.
+
+### Added
+
+- **Core global interceptors (`CamelContext.AddGlobalInterceptor`)**: registers context-wide `RouteInterceptor` wrappers applied outermost (in registration order, before route-level `Route.Intercept` interceptors) to every route on `Build()` and `Start()`, including YAML-loaded and hot-reloaded routes.
+- **Core route lifecycle state events (`CamelContext.OnRouteStateChange`, `Route.State`)**: observes `RouteState` transitions (`starting`, `started`, `stopping`, `stopped`, `failed`) via `RouteStateEvent` with an idempotent unsubscribe function; notifications run outside internal lifecycle locks with panic recovery.
+- **NATS JetStream (`components/nats`)**: full JetStream support via `nats-js:` (or `nats:?jetstream=true`) built on `nats.go/jetstream`, including opaque wildcard URIs (`nats-js:orders.>`), durable Pull consumers (`stream`, `durable`, `queueGroup`, `deliverPolicy`, `maxDeliver`, `ackWait`, `maxAckPending`, `prefetch`), synchronous publishes with `PubAck` (`publishTimeout`), `msgIdHeader` -> `Nats-Msg-Id` deduplication, `ackPolicy=auto` (UnitOfWork `Synchronization` with `Ack`/`DoubleAck`, `NakWithDelay` via `nakDelay`, and automatic DLQ routing via `dlqSubject`/`dlqStream` with `X-DLQ-*` diagnostic headers), and `ackPolicy=manual` via `nats.GetJetStreamAck(exchange)` (`JetStreamAck`).
+- **NATS connection & header improvements (`components/nats`)**: Core NATS `queueGroup` competing consumers, `token` auth option (masked in `URI()` and logs), `SetDefaultServers`, `SetDefaultConn(*nats.Conn)` for externally managed shared connections, `SetDialOptions(...nats.Option)` for TLS/NKey/JWT, exact outbound header casing preservation, `forwardHeaders` allowlist, graceful stop flushing in-flight exchanges and final JetStream acknowledgements, and `CamelNATS*` JetStream metadata headers.
+- **YAML DSL placeholders & secrets (`dsl/yaml`)**: typed `{{prop:<key>}}`, `{{prop:<key>:<default>}}`, and `{{secret:<key>}}` placeholders via `WithPropertyResolver` (`PropertyResolver`, `MapPropertyResolver`, `PropertyResolverFunc`) and `WithSecretResolver` (`SecretResolver`, `MapSecretResolver`, `SecretResolverFunc`). Go template expressions (`{{.Name}}`) are left untouched; inline defaults are forbidden on secrets.
+- **YAML DSL dry-run validation & graph export (`dsl/yaml`)**: `ParseAndValidate`, `ParseGraph`, and `ParseGraphFromFile` (with `WithValidationContext`, `WithAllowedSchemes`, `WithRequirePlaceholders`) validate routes without mutating a `CamelContext` and return a JSON-serializable `*yamldsl.Graph` (`Routes`, `Properties`, `Secrets`, `EndpointSchemes`, `ReferencedBeans`) plus `RouteSpec.FlowGraph()` for flat node/edge UI rendering.
+- **Examples**: added `examples/nats-jetstream-yaml` demonstrating NATS JetStream, YAML DSL placeholders/secrets, and graph export with an embedded NATS server test suite.
+
+### Changed
+
+- **`smb` (`components/smb`)**: migrated the SMB2 client library from `github.com/hirochachacha/go-smb2` to the maintained fork `github.com/cloudsoda/go-smb2`.
+- **Documentation site**: updated the Hugo Relearn theme to 9.7.1, added a GoCamel favicon, and repaired French security documentation links.
+
+### Security
+
+- **YAML DSL secrets (`dsl/yaml`)**: resolved secret values are scrubbed from all returned errors, escaped according to URI position to prevent parameter injection, never passed through the Simple Language parser (preventing `${...}` injection), excluded from exported `Graph` structures (alongside masked URI credentials), and rejected in `log` and predicate steps (`filter`, `choice.when`, `validate`).
+- **NATS headers (`components/nats`)**: outbound messages strip `Camel*`, sensitive credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `Set-Cookie`, `WWW-Authenticate`), and reserved NATS protocol headers, and reject CR/LF/NUL control characters; inbound `Camel*` headers are stripped.
+
 ## [v1.2.0] - 2026-12-23
 
 Correctness release following a full code review: messages lost without an error, payloads altered on the way, and a few inputs able to stop a process or keep a CPU busy. Several points listed under Changed are visible in existing routes. Every component, DSL and observability module at v1.2.0 requires core v1.2.0 (the modules use the new `FormatValue`, `PayloadBytes`, `ValidateFileOptions` and `SimpleTemplate.EvaluateValue`).

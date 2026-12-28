@@ -8,13 +8,13 @@ require (
 	github.com/nats-io/nats.go v1.55.0
 	github.com/prometheus/client_golang v1.23.2
 	github.com/stretchr/testify v1.12.1
-	github.com/tranchida/gocamel v1.2.0
-	github.com/tranchida/gocamel/components/file v1.2.0
-	github.com/tranchida/gocamel/components/mail v1.2.0
-	github.com/tranchida/gocamel/components/nats v1.2.0
-	github.com/tranchida/gocamel/dsl/yaml v1.2.0
-	github.com/tranchida/gocamel/observability/otel v1.2.0
-	github.com/tranchida/gocamel/observability/prometheus v1.2.0
+	github.com/tranchida/gocamel v1.3.0
+	github.com/tranchida/gocamel/components/file v1.3.0
+	github.com/tranchida/gocamel/components/mail v1.3.0
+	github.com/tranchida/gocamel/components/nats v1.3.0
+	github.com/tranchida/gocamel/dsl/yaml v1.3.0
+	github.com/tranchida/gocamel/observability/otel v1.3.0
+	github.com/tranchida/gocamel/observability/prometheus v1.3.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0

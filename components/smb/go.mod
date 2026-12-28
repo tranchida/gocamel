@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/cloudsoda/go-smb2 v0.0.0-20261105190815-95be04a983b8
-	github.com/tranchida/gocamel v1.2.0
+	github.com/tranchida/gocamel v1.3.0
 )
 
 require (

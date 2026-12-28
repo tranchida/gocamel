@@ -4,7 +4,7 @@
 
 **Enterprise Integration Framework for Go**
 
-[![Release](https://img.shields.io/badge/version-v1.2.0-blue)](https://github.com/tranchida/gocamel/releases/tag/v1.2.0)
+[![Release](https://img.shields.io/badge/version-v1.3.0-blue)](https://github.com/tranchida/gocamel/releases/tag/v1.3.0)
 [![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go)](https://golang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
@@ -39,7 +39,7 @@ provides a powerful DSL for creating integration routes to connect different sys
 
 ## 📦 Installation
 
-Release **v1.2.0** follows a full code review: it fixes messages lost without an error, payloads altered on the way, and a few inputs able to stop a process or keep a CPU busy. Some fixes change a visible behaviour: read the upgrade notes below first. See the [CHANGELOG](CHANGELOG.md) and the [v1.2.0 release notes](hugo-site/content/en/releases/v1.2.0.md). Releases up to v0.16.0 remain available under the old `gitlab.com/tranchida/gocamel` path.
+Release **v1.3.0** adds NATS JetStream support (durable Pull consumers, explicit/automatic acknowledgements, deduplication and DLQ), YAML DSL placeholders, secret resolution, dry-run validation and graph export, core global interceptors and route lifecycle state events, and migrates `components/smb` to `cloudsoda/go-smb2`. See the [CHANGELOG](CHANGELOG.md) and the [v1.3.0 release notes](hugo-site/content/en/releases/v1.3.0.md). Releases up to v0.16.0 remain available under the old `gitlab.com/tranchida/gocamel` path.
 
 Go **1.27.0 or later** is required for the core, components and examples. The workspace and `.go-version` default to Go 1.27.0.
 
@@ -49,34 +49,34 @@ external runtime dependencies** and builds without CGO (tests use the pure-Go
 `modernc.org/sqlite` driver):
 
 ```bash
-go get github.com/tranchida/gocamel@v1.2.0
+go get github.com/tranchida/gocamel@v1.3.0
 ```
 
 Components that rely on third-party libraries live in their own Go modules —
 you only pull the dependencies of what you actually use:
 
 ```bash
-go get github.com/tranchida/gocamel/components/kafka@v1.2.0     # segmentio/kafka-go
-go get github.com/tranchida/gocamel/components/grpc@v1.2.0      # google.golang.org/grpc
-go get github.com/tranchida/gocamel/components/redis@v1.2.0    # go-redis
-go get github.com/tranchida/gocamel/components/nats@v1.2.0     # nats.go
-go get github.com/tranchida/gocamel/components/mongodb@v1.2.0  # mongo-driver
-go get github.com/tranchida/gocamel/components/mail@v1.2.0     # SMTP/IMAP/POP3
-go get github.com/tranchida/gocamel/components/ftp@v1.2.0
-go get github.com/tranchida/gocamel/components/sftp@v1.2.0
-go get github.com/tranchida/gocamel/components/smb@v1.2.0
-go get github.com/tranchida/gocamel/components/telegram@v1.2.0
-go get github.com/tranchida/gocamel/components/webex@v1.2.0     # Cisco Webex (Mercury WebSocket + REST)
-go get github.com/tranchida/gocamel/components/openai@v1.2.0
-go get github.com/tranchida/gocamel/components/anthropic@v1.2.0
-go get github.com/tranchida/gocamel/components/ollama@v1.2.0
-go get github.com/tranchida/gocamel/components/jev@v1.2.0       # Jev (OpenRouter Decisions API)
-go get github.com/tranchida/gocamel/components/cron@v1.2.0     # robfig/cron
-go get github.com/tranchida/gocamel/components/file@v1.2.0     # fsnotify watcher
-go get github.com/tranchida/gocamel/components/stomp@v1.2.0    # go-stomp (ActiveMQ/JMS)
-go get github.com/tranchida/gocamel/dsl/yaml@v1.2.0          # YAML route DSL (go.yaml.in/yaml/v3)
-go get github.com/tranchida/gocamel/observability/prometheus@v1.2.0
-go get github.com/tranchida/gocamel/observability/otel@v1.2.0
+go get github.com/tranchida/gocamel/components/kafka@v1.3.0     # segmentio/kafka-go
+go get github.com/tranchida/gocamel/components/grpc@v1.3.0      # google.golang.org/grpc
+go get github.com/tranchida/gocamel/components/redis@v1.3.0    # go-redis
+go get github.com/tranchida/gocamel/components/nats@v1.3.0     # nats.go
+go get github.com/tranchida/gocamel/components/mongodb@v1.3.0  # mongo-driver
+go get github.com/tranchida/gocamel/components/mail@v1.3.0     # SMTP/IMAP/POP3
+go get github.com/tranchida/gocamel/components/ftp@v1.3.0
+go get github.com/tranchida/gocamel/components/sftp@v1.3.0
+go get github.com/tranchida/gocamel/components/smb@v1.3.0
+go get github.com/tranchida/gocamel/components/telegram@v1.3.0
+go get github.com/tranchida/gocamel/components/webex@v1.3.0     # Cisco Webex (Mercury WebSocket + REST)
+go get github.com/tranchida/gocamel/components/openai@v1.3.0
+go get github.com/tranchida/gocamel/components/anthropic@v1.3.0
+go get github.com/tranchida/gocamel/components/ollama@v1.3.0
+go get github.com/tranchida/gocamel/components/jev@v1.3.0       # Jev (OpenRouter Decisions API)
+go get github.com/tranchida/gocamel/components/cron@v1.3.0     # robfig/cron
+go get github.com/tranchida/gocamel/components/file@v1.3.0     # fsnotify watcher
+go get github.com/tranchida/gocamel/components/stomp@v1.3.0    # go-stomp (ActiveMQ/JMS)
+go get github.com/tranchida/gocamel/dsl/yaml@v1.3.0          # YAML route DSL (go.yaml.in/yaml/v3)
+go get github.com/tranchida/gocamel/observability/prometheus@v1.3.0
+go get github.com/tranchida/gocamel/observability/otel@v1.3.0
 ```
 
 ```go
