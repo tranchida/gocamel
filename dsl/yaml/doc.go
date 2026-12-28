@@ -31,6 +31,11 @@
 //
 // Go-only objects (processors, aggregation strategies, idempotent
 // repositories) are referenced by name from the CamelContext registry.
-// SupportedSteps lists the available steps. Errors report the YAML line and
-// column of the faulty element, and loading is all-or-nothing.
+// Configuration placeholders ({{prop:key}}, {{prop:key:default}}) and secrets
+// ({{secret:key}}) can be injected via WithPropertyResolver and
+// WithSecretResolver without exposing resolved secrets in errors or exported
+// graphs. Use ParseAndValidate or ParseGraph for dry-run validation and
+// structured route graph export (RouteSpec.FlowGraph). SupportedSteps lists
+// the available steps. Errors return *ParseError with the YAML line and column
+// of the faulty element, and loading is all-or-nothing.
 package yamldsl

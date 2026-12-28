@@ -6,24 +6,28 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/tranchida/gocamel"
 	"go.yaml.in/yaml/v3"
 )
 
 // MaxDocumentSize bounds the size of a YAML route definition read by
-// LoadRoutes (16 MiB). Route files are configuration, never bulk data.
+// LoadRoutes and ParseGraph (16 MiB). Route files are configuration, never
+// bulk data.
 const MaxDocumentSize = 16 << 20
 
 // LoadRoutesFromFile reads a YAML route file and adds its routes to ctx.
 // See LoadRoutes.
-func LoadRoutesFromFile(ctx *gocamel.CamelContext, path string) ([]*gocamel.Route, error) {
+func LoadRoutesFromFile(ctx *gocamel.CamelContext, path string, opts ...Option) ([]*gocamel.Route, error) {
 	f, err := os.Open(path) // #nosec G304 -- the route file path is trusted configuration.
 	if err != nil {
 		return nil, fmt.Errorf("yaml dsl: failed to open route file %s: %w", path, err)
 	}
 	defer f.Close()
-	routes, err := LoadRoutes(ctx, f)
+	routes, err := LoadRoutes(ctx, f, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -32,8 +36,8 @@ func LoadRoutesFromFile(ctx *gocamel.CamelContext, path string) ([]*gocamel.Rout
 
 // LoadRoutesFromBytes parses YAML route definitions and adds the routes to
 // ctx. See LoadRoutes.
-func LoadRoutesFromBytes(ctx *gocamel.CamelContext, data []byte) ([]*gocamel.Route, error) {
-	return LoadRoutes(ctx, bytes.NewReader(data))
+func LoadRoutesFromBytes(ctx *gocamel.CamelContext, data []byte, opts ...Option) ([]*gocamel.Route, error) {
+	return LoadRoutes(ctx, bytes.NewReader(data), opts...)
 }
 
 // LoadRoutes parses YAML route definitions written in the GoCamel YAML DSL (a
@@ -44,10 +48,14 @@ func LoadRoutesFromBytes(ctx *gocamel.CamelContext, data []byte) ([]*gocamel.Rou
 // invalid, no route of the input is left in ctx and the returned error points
 // at the offending line.
 //
+// Pass WithPropertyResolver and WithSecretResolver to resolve {{prop:...}} and
+// {{secret:...}} placeholders. Resolved secret values are scrubbed from any
+// returned error.
+//
 // Load routes before ctx.Start(), as with the fluent DSL. Route files are
 // trusted configuration: they can reference any registered component
 // (including exec, sql and file), so never load them from untrusted sources.
-func LoadRoutes(ctx *gocamel.CamelContext, r io.Reader) ([]*gocamel.Route, error) {
+func LoadRoutes(ctx *gocamel.CamelContext, r io.Reader, opts ...Option) ([]*gocamel.Route, error) {
 	if ctx == nil {
 		return nil, errors.New("yaml dsl: CamelContext must not be nil")
 	}
@@ -62,27 +70,122 @@ func LoadRoutes(ctx *gocamel.CamelContext, r io.Reader) ([]*gocamel.Route, error
 		return nil, fmt.Errorf("yaml dsl: route definition exceeds %d bytes", MaxDocumentSize)
 	}
 
-	l := &loader{ctx: ctx}
-	routes, err := l.load(data)
+	l := newLoader(ctx, false, applyOptions(opts))
+	routes, _, err := l.load(data)
 	if err != nil {
 		for _, route := range routes {
 			_ = ctx.RemoveRoute(route)
 		}
-		return nil, err
+		return nil, l.scrubError(err)
 	}
 	return routes, nil
 }
 
-// loader turns YAML nodes into routes built with the fluent RouteBuilder DSL.
+// loader turns YAML nodes into GoCamel routes (live mode) and/or a structured
+// Graph (dry-run mode), sharing one single validation and parsing engine.
 type loader struct {
-	ctx *gocamel.CamelContext
+	ctx    *gocamel.CamelContext
+	dryRun bool
+	opts   loadOptions
+
+	routeIndex int
+
+	// Graph-wide collected metadata
+	graphProps   map[string]struct{}
+	graphSecrets map[string]struct{}
+	graphSchemes map[string]struct{}
+	graphBeans   map[BeanRef]struct{}
+
+	// Per-route collected metadata (reset for each route)
+	routeProps   map[string]struct{}
+	routeSecrets map[string]struct{}
+
+	// Resolved secret values tracked for error scrubbing (never exported)
+	secretSet       map[string]struct{}
+	resolvedSecrets []string
+}
+
+func newLoader(ctx *gocamel.CamelContext, dryRun bool, opts loadOptions) *loader {
+	return &loader{
+		ctx:          ctx,
+		dryRun:       dryRun,
+		opts:         opts,
+		graphProps:   make(map[string]struct{}),
+		graphSecrets: make(map[string]struct{}),
+		graphSchemes: make(map[string]struct{}),
+		graphBeans:   make(map[BeanRef]struct{}),
+	}
+}
+
+func (l *loader) resetRouteTrackers() {
+	l.routeProps = make(map[string]struct{})
+	l.routeSecrets = make(map[string]struct{})
+}
+
+func (l *loader) recordProperty(key string) {
+	if key == "" {
+		return
+	}
+	l.graphProps[key] = struct{}{}
+	if l.routeProps != nil {
+		l.routeProps[key] = struct{}{}
+	}
+}
+
+func (l *loader) recordSecret(key string) {
+	if key == "" {
+		return
+	}
+	l.graphSecrets[key] = struct{}{}
+	if l.routeSecrets != nil {
+		l.routeSecrets[key] = struct{}{}
+	}
+}
+
+func (l *loader) recordScheme(scheme string) {
+	if scheme == "" {
+		return
+	}
+	l.graphSchemes[scheme] = struct{}{}
+}
+
+func (l *loader) recordBean(name, kind string) {
+	if name == "" {
+		return
+	}
+	l.graphBeans[BeanRef{Name: name, Kind: kind}] = struct{}{}
+}
+
+func (l *loader) validateEndpoint(n *yaml.Node, resolvedURI, displayURI string, hasUnresolved, isDynamicTemplate bool) (string, error) {
+	scheme := extractScheme(resolvedURI)
+	if scheme == "" {
+		scheme = extractScheme(displayURI)
+	}
+	if scheme != "" {
+		l.recordScheme(scheme)
+		if len(l.opts.allowedSchemes) > 0 && !l.opts.allowedSchemes[scheme] {
+			return "", nodeError(n, "endpoint scheme %q is not allowed", scheme)
+		}
+		if l.dryRun && l.opts.validationCtx != nil {
+			if _, err := l.opts.validationCtx.GetComponent(scheme); err != nil {
+				return "", nodeError(n, "unknown component %q in URI %q", scheme, displayURI)
+			}
+			if !hasUnresolved && !isDynamicTemplate && !strings.Contains(resolvedURI, "${") {
+				if _, err := l.opts.validationCtx.CreateEndpoint(resolvedURI); err != nil {
+					return "", nodeError(n, "invalid endpoint %q: %v", displayURI, err)
+				}
+			}
+		}
+	}
+	return scheme, nil
 }
 
 // load returns the routes built so far even on error, so the caller can roll
 // them back.
-func (l *loader) load(data []byte) ([]*gocamel.Route, error) {
+func (l *loader) load(data []byte) ([]*gocamel.Route, *Graph, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var routes []*gocamel.Route
+	var specs []*RouteSpec
 	for {
 		var doc yaml.Node
 		err := dec.Decode(&doc)
@@ -90,126 +193,183 @@ func (l *loader) load(data []byte) ([]*gocamel.Route, error) {
 			break
 		}
 		if err != nil {
-			return routes, fmt.Errorf("yaml dsl: invalid YAML: %w", err)
+			return routes, nil, fmt.Errorf("yaml dsl: invalid YAML: %w", err)
 		}
 		if err := checkAliases(&doc); err != nil {
-			return routes, err
+			return routes, nil, err
 		}
 		root := resolve(&doc)
 		if root == nil || (root.Kind == yaml.ScalarNode && root.Tag == "!!null") {
 			continue // empty document
 		}
 		if root.Kind != yaml.SequenceNode {
-			return routes, nodeError(root, "a route file must be a list of \"route\" or \"from\" entries")
+			return routes, nil, nodeError(root, "a route file must be a list of \"route\" or \"from\" entries")
 		}
 		for _, item := range root.Content {
-			route, err := l.entry(item)
+			route, spec, err := l.entry(item)
 			if err != nil {
-				return routes, err
+				return routes, nil, err
 			}
-			routes = append(routes, route)
+			if route != nil {
+				routes = append(routes, route)
+			}
+			if spec != nil {
+				specs = append(specs, spec)
+			}
 		}
 	}
-	if len(routes) == 0 {
-		return nil, errors.New("yaml dsl: no route defined")
+	if len(specs) == 0 {
+		return nil, nil, errors.New("yaml dsl: no route defined")
 	}
-	return routes, nil
+	graph := &Graph{
+		Routes:          specs,
+		Properties:      sortedKeys(l.graphProps),
+		Secrets:         sortedKeys(l.graphSecrets),
+		EndpointSchemes: sortedKeys(l.graphSchemes),
+		ReferencedBeans: sortedBeanRefs(l.graphBeans),
+	}
+	return routes, graph, nil
 }
 
 // entry builds one top-level list item: either "route: {...}" or the
 // "from: {...}" shorthand.
-func (l *loader) entry(n *yaml.Node) (*gocamel.Route, error) {
+func (l *loader) entry(n *yaml.Node) (*gocamel.Route, *RouteSpec, error) {
 	m, err := asMapping(n, "route entry")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(m.keys) != 1 {
-		return nil, nodeError(n, "a route entry must have exactly one key (route or from)")
+		return nil, nil, nodeError(n, "a route entry must have exactly one key (route or from)")
 	}
 	key := m.keys[0]
 	switch key.Value {
 	case "route":
 		return l.route(m.get("route"))
 	case "from":
-		return l.build(m.get("from"), nil)
+		return l.build(m.get("from"), nil, key.Line, key.Column)
 	case "beans", "routeConfiguration", "routeTemplate", "templatedRoute", "rest", "errorHandler", "intercept", "onException":
-		return nil, nodeError(key, "%q is not supported by the GoCamel YAML DSL: register beans and error handling in Go, or declare them inside a route", key.Value)
+		return nil, nil, nodeError(key, "%q is not supported by the GoCamel YAML DSL: register beans and error handling in Go, or declare them inside a route", key.Value)
 	default:
-		return nil, nodeError(key, "unknown route entry %q (expected route or from)", key.Value)
+		return nil, nil, nodeError(key, "unknown route entry %q (expected route or from)", key.Value)
 	}
 }
 
-func (l *loader) route(n *yaml.Node) (*gocamel.Route, error) {
+func (l *loader) route(n *yaml.Node) (*gocamel.Route, *RouteSpec, error) {
 	m, err := asMapping(n, "route", "id", "description", "from", "errorHandler", "messageHistory")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	from := m.get("from")
 	if from == nil {
-		return nil, nodeError(n, "route requires a \"from\"")
+		return nil, nil, nodeError(n, "route requires a \"from\"")
 	}
-	return l.build(from, m)
+	return l.build(from, m, m.node.Line, m.node.Column)
 }
 
-// build creates the route from its "from" node and the optional route-level
-// settings.
-func (l *loader) build(fromNode *yaml.Node, route *mapping) (*gocamel.Route, error) {
-	uri, from, err := endpointURI(fromNode, "from", "steps")
+// build creates the route (in live mode) and RouteSpec (always) from its
+// "from" node and the optional route-level settings.
+func (l *loader) build(fromNode *yaml.Node, route *mapping, line, col int) (*gocamel.Route, *RouteSpec, error) {
+	l.resetRouteTrackers()
+	routeIdx := l.routeIndex
+	l.routeIndex++
+
+	ep, err := l.parseEndpointURI(fromNode, "from", false, "steps")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if from == nil {
-		return nil, nodeError(fromNode, "from must be a mapping with \"uri\" and \"steps\"")
+	if ep.mapping == nil {
+		return nil, nil, nodeError(fromNode, "from must be a mapping with \"uri\" and \"steps\"")
 	}
 
-	b := l.ctx.CreateRouteBuilder().From(uri)
+	spec := &RouteSpec{
+		From: EndpointNode{
+			URI:        ep.displayURI,
+			Scheme:     ep.scheme,
+			Parameters: ep.paramsDisplay,
+			Line:       ep.line,
+			Column:     ep.column,
+		},
+		Line:   line,
+		Column: col,
+	}
+
+	var b *gocamel.RouteBuilder
+	if !l.dryRun {
+		b = l.ctx.CreateRouteBuilder().From(ep.resolvedURI)
+	}
 	// The builder registered the route in the context. On a YAML error,
 	// detach it: Build() already does so when the builder recorded an error,
 	// otherwise the route is built and removed explicitly.
-	fail := func(err error) (*gocamel.Route, error) {
-		if route, buildErr := b.Build(); buildErr == nil {
-			_ = l.ctx.RemoveRoute(route)
+	fail := func(err error) (*gocamel.Route, *RouteSpec, error) {
+		if b != nil {
+			if builtRoute, buildErr := b.Build(); buildErr == nil {
+				_ = l.ctx.RemoveRoute(builtRoute)
+			}
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	if route != nil {
-		if err := l.routeSettings(b, route); err != nil {
+		if err := l.routeSettings(b, route, spec); err != nil {
 			return fail(err)
 		}
 	}
 
-	if err := l.steps(b, from.get("steps"), "from"); err != nil {
+	routePrefix := spec.ID
+	if routePrefix == "" {
+		routePrefix = fmt.Sprintf("route-%d", routeIdx)
+	}
+
+	stepNodes, err := l.steps(b, ep.mapping.get("steps"), "from", routePrefix)
+	if err != nil {
 		return fail(err)
+	}
+	spec.Steps = stepNodes
+	spec.Properties = sortedKeys(l.routeProps)
+	spec.Secrets = sortedKeys(l.routeSecrets)
+
+	if l.dryRun {
+		return nil, spec, nil
 	}
 
 	built, err := b.Build()
 	if err != nil {
-		return nil, nodeError(fromNode, "invalid route %q: %v", uri, err)
+		return nil, nil, nodeError(fromNode, "invalid route %q: %v", ep.displayURI, err)
 	}
-	return built, nil
+	return built, spec, nil
 }
 
-func (l *loader) routeSettings(b *gocamel.RouteBuilder, m *mapping) error {
-	if id, ok, err := m.str("id"); err != nil {
+func (l *loader) routeSettings(b *gocamel.RouteBuilder, m *mapping, spec *RouteSpec) error {
+	if id, _, ok, _, err := l.strOpt(m, "id", false); err != nil {
 		return err
 	} else if ok && id != "" {
-		b.SetID(id)
+		spec.ID = id
+		if b != nil {
+			b.SetID(id)
+		}
 	}
-	if desc, ok, err := m.str("description"); err != nil {
+	if desc, _, ok, _, err := l.strOpt(m, "description", false); err != nil {
 		return err
 	} else if ok {
-		b.SetDescription(desc)
+		spec.Description = desc
+		if b != nil {
+			b.SetDescription(desc)
+		}
 	}
-	if history, err := m.boolean("messageHistory"); err != nil {
+	if history, unresolved, err := l.boolOpt(m, "messageHistory"); err != nil {
 		return err
-	} else if history {
-		b.EnableMessageHistory()
+	} else if !unresolved && history {
+		spec.MessageHistory = true
+		if b != nil {
+			b.EnableMessageHistory()
+		}
 	}
 	if eh := m.get("errorHandler"); eh != nil {
-		if err := l.errorHandler(b, eh); err != nil {
+		ehNode, err := l.errorHandler(b, eh)
+		if err != nil {
 			return err
 		}
+		spec.ErrorHandler = ehNode
 	}
 	return nil
 }
@@ -224,54 +384,209 @@ func (l *loader) routeSettings(b *gocamel.RouteBuilder, m *mapping) error {
 //	      redeliveryDelay: 500
 //	      backOffMultiplier: 2
 //	    handled: true
-func (l *loader) errorHandler(b *gocamel.RouteBuilder, n *yaml.Node) error {
+func (l *loader) errorHandler(b *gocamel.RouteBuilder, n *yaml.Node) (*ErrorHandlerNode, error) {
 	m, err := asMapping(n, "errorHandler", "deadLetterChannel")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dlcNode := m.get("deadLetterChannel")
 	if dlcNode == nil {
-		return nodeError(n, "errorHandler requires a deadLetterChannel")
+		return nil, nodeError(n, "errorHandler requires a deadLetterChannel")
 	}
 	dlc, err := asMapping(dlcNode, "deadLetterChannel", "deadLetterUri", "redeliveryPolicy", "handled")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	uri, err := dlc.requiredStr("deadLetterUri", "deadLetterChannel")
+	rawURI, err := dlc.requiredStr("deadLetterUri", "deadLetterChannel")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	uriNode := dlc.get("deadLetterUri")
+	resolvedURI, displayURI, uriUnresolved, err := l.resolveURIText(uriNode, rawURI)
+	if err != nil {
+		return nil, err
+	}
+	scheme, err := l.validateEndpoint(uriNode, resolvedURI, displayURI, uriUnresolved, false)
+	if err != nil {
+		return nil, err
+	}
+
+	ehSpec := &ErrorHandlerNode{
+		Kind:             "deadLetterChannel",
+		DeadLetterURI:    displayURI,
+		DeadLetterScheme: scheme,
+		Line:             dlc.node.Line,
+		Column:           dlc.node.Column,
+	}
+
 	var opts []gocamel.DeadLetterChannelOption
-	if handled, err := dlc.boolean("handled"); err != nil {
-		return err
-	} else if handled {
+	if handled, unresolved, err := l.boolOpt(dlc, "handled"); err != nil {
+		return nil, err
+	} else if !unresolved && handled {
+		ehSpec.Handled = true
 		opts = append(opts, gocamel.DeadLetterHandled(true))
 	}
 	if rp := dlc.get("redeliveryPolicy"); rp != nil {
 		pm, err := asMapping(rp, "redeliveryPolicy", "maximumRedeliveries", "redeliveryDelay", "backOffMultiplier")
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if n, ok, err := pm.integer("maximumRedeliveries"); err != nil {
-			return err
-		} else if ok {
-			opts = append(opts, gocamel.MaxRedeliveries(int(n)))
+		if maxRedeliv, ok, unresolved, err := l.intOpt(pm, "maximumRedeliveries"); err != nil {
+			return nil, err
+		} else if ok && !unresolved {
+			v := int(maxRedeliv)
+			ehSpec.MaxRedeliveries = &v
+			opts = append(opts, gocamel.MaxRedeliveries(v))
 		}
-		if d, ok, err := pm.duration("redeliveryDelay"); err != nil {
-			return err
+		if d, rawD, ok, unresolved, err := l.durationOpt(pm, "redeliveryDelay"); err != nil {
+			return nil, err
 		} else if ok {
-			opts = append(opts, gocamel.RedeliveryDelay(d))
+			if unresolved {
+				ehSpec.RedeliveryDelay = rawD
+			} else {
+				ehSpec.RedeliveryDelay = d.String()
+				opts = append(opts, gocamel.RedeliveryDelay(d))
+			}
 		}
-		if s, ok, err := pm.str("backOffMultiplier"); err != nil {
-			return err
-		} else if ok {
+		if s, _, ok, unresolved, err := l.strOpt(pm, "backOffMultiplier", false); err != nil {
+			return nil, err
+		} else if ok && !unresolved {
 			var f float64
 			if _, err := fmt.Sscanf(s, "%g", &f); err != nil || f <= 0 {
-				return nodeError(pm.get("backOffMultiplier"), "backOffMultiplier must be a positive number, got %q", s)
+				return nil, nodeError(pm.get("backOffMultiplier"), "backOffMultiplier must be a positive number, got %q", s)
 			}
+			ehSpec.BackOffMultiplier = &f
 			opts = append(opts, gocamel.ExponentialBackoff(f))
 		}
 	}
-	b.DeadLetterChannel(uri, opts...)
-	return nil
+	if b != nil {
+		b.DeadLetterChannel(resolvedURI, opts...)
+	}
+	return ehSpec, nil
+}
+
+// ---------------------------------------------------------------------------
+// Placeholder-aware typed scalar accessors
+// ---------------------------------------------------------------------------
+
+func (l *loader) strOpt(m *mapping, key string, allowSecret bool) (resolved, raw string, ok, unresolved bool, err error) {
+	n := m.get(key)
+	if n == nil {
+		return "", "", false, false, nil
+	}
+	raw, err = scalar(n, key)
+	if err != nil {
+		return "", "", false, false, err
+	}
+	resolved, unresolved, err = l.resolveScalarText(n, raw, allowSecret)
+	if err != nil {
+		return "", "", false, false, err
+	}
+	return resolved, raw, true, unresolved, nil
+}
+
+func (l *loader) requiredStrOpt(m *mapping, key, what string, allowSecret bool) (resolved, raw string, unresolved bool, err error) {
+	resolved, raw, ok, unresolved, err := l.strOpt(m, key, allowSecret)
+	if err != nil {
+		return "", "", false, err
+	}
+	if !ok || (!unresolved && resolved == "") || raw == "" {
+		return "", "", false, nodeError(m.node, "%s requires a non-empty %q", what, key)
+	}
+	return resolved, raw, unresolved, nil
+}
+
+func (l *loader) boolOpt(m *mapping, key string) (val, unresolved bool, err error) {
+	n := m.get(key)
+	if n == nil {
+		return false, false, nil
+	}
+	raw, err := scalar(n, key)
+	if err != nil {
+		return false, false, err
+	}
+	resolved, unresolved, err := l.resolveScalarText(n, raw, false)
+	if err != nil {
+		return false, false, err
+	}
+	if unresolved {
+		return false, true, nil
+	}
+	b, err := strconv.ParseBool(strings.TrimSpace(resolved))
+	if err != nil {
+		return false, false, nodeError(n, "%q must be a boolean, got %q", key, resolved)
+	}
+	return b, false, nil
+}
+
+func (l *loader) intOpt(m *mapping, key string) (val int64, ok, unresolved bool, err error) {
+	n := m.get(key)
+	if n == nil {
+		return 0, false, false, nil
+	}
+	v, unresolved, err := l.intNode(n, key)
+	if err != nil {
+		return 0, false, false, err
+	}
+	return v, true, unresolved, nil
+}
+
+func (l *loader) intNode(n *yaml.Node, what string) (int64, bool, error) {
+	raw, err := scalar(n, what)
+	if err != nil {
+		return 0, false, err
+	}
+	resolved, unresolved, err := l.resolveScalarText(n, raw, false)
+	if err != nil {
+		return 0, false, err
+	}
+	if unresolved {
+		return 0, true, nil
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(resolved), 10, 64)
+	if err != nil {
+		return 0, false, nodeError(n, "%s must be an integer, got %q", what, resolved)
+	}
+	return v, false, nil
+}
+
+func (l *loader) durationOpt(m *mapping, key string) (d time.Duration, raw string, ok, unresolved bool, err error) {
+	n := m.get(key)
+	if n == nil {
+		return 0, "", false, false, nil
+	}
+	d, raw, unresolved, err = l.durationNode(n, key)
+	if err != nil {
+		return 0, "", false, false, err
+	}
+	return d, raw, true, unresolved, nil
+}
+
+func (l *loader) durationNode(n *yaml.Node, what string) (time.Duration, string, bool, error) {
+	raw, err := scalar(n, what)
+	if err != nil {
+		return 0, "", false, err
+	}
+	resolved, unresolved, err := l.resolveScalarText(n, raw, false)
+	if err != nil {
+		return 0, "", false, err
+	}
+	if unresolved {
+		return 0, raw, true, nil
+	}
+	s := strings.TrimSpace(resolved)
+	if ms, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if ms < 0 {
+			return 0, "", false, nodeError(n, "%s must not be negative", what)
+		}
+		return time.Duration(ms) * time.Millisecond, raw, false, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, "", false, nodeError(n, "%s must be milliseconds or a Go duration (e.g. 500ms, 2s), got %q", what, s)
+	}
+	if d < 0 {
+		return 0, "", false, nodeError(n, "%s must not be negative", what)
+	}
+	return d, raw, false, nil
 }

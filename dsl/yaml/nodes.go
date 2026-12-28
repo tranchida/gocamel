@@ -2,21 +2,41 @@ package yamldsl
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
-	"time"
 
 	"go.yaml.in/yaml/v3"
 )
+
+// ParseError describes a YAML DSL validation or parsing error located at a
+// specific 1-based line and column in the source document.
+type ParseError struct {
+	Line    int
+	Column  int
+	Message string
+	Err     error
+}
+
+// Error implements error.
+func (e *ParseError) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("yaml dsl: line %d, column %d: %s", e.Line, e.Column, e.Message)
+	}
+	return fmt.Sprintf("yaml dsl: %s", e.Message)
+}
+
+// Unwrap returns the underlying cause if one was wrapped.
+func (e *ParseError) Unwrap() error {
+	return e.Err
+}
 
 // nodeError formats an error located at a YAML node so users can find the
 // offending line in their route file.
 func nodeError(n *yaml.Node, format string, args ...any) error {
 	msg := fmt.Sprintf(format, args...)
 	if n == nil {
-		return fmt.Errorf("yaml dsl: %s", msg)
+		return &ParseError{Message: msg}
 	}
-	return fmt.Errorf("yaml dsl: line %d, column %d: %s", n.Line, n.Column, msg)
+	return &ParseError{Line: n.Line, Column: n.Column, Message: msg}
 }
 
 // mapping is an ordered view of a YAML mapping node with key lookup and
@@ -163,40 +183,6 @@ func (m *mapping) requiredStr(key, what string) (string, error) {
 	return s, nil
 }
 
-func (m *mapping) boolean(key string) (bool, error) {
-	n := m.get(key)
-	if n == nil {
-		return false, nil
-	}
-	s, err := scalar(n, key)
-	if err != nil {
-		return false, err
-	}
-	b, err := strconv.ParseBool(s)
-	if err != nil {
-		return false, nodeError(n, "%q must be a boolean, got %q", key, s)
-	}
-	return b, nil
-}
-
-func (m *mapping) integer(key string) (int64, bool, error) {
-	n := m.get(key)
-	if n == nil {
-		return 0, false, nil
-	}
-	v, err := intValue(n, key)
-	return v, err == nil, err
-}
-
-func (m *mapping) duration(key string) (time.Duration, bool, error) {
-	n := m.get(key)
-	if n == nil {
-		return 0, false, nil
-	}
-	d, err := durationValue(n, key)
-	return d, err == nil, err
-}
-
 // scalar returns the value of a scalar node.
 func scalar(n *yaml.Node, what string) (string, error) {
 	n = resolve(n)
@@ -204,42 +190,6 @@ func scalar(n *yaml.Node, what string) (string, error) {
 		return "", nodeError(n, "%s must be a scalar value", what)
 	}
 	return n.Value, nil
-}
-
-func intValue(n *yaml.Node, what string) (int64, error) {
-	s, err := scalar(n, what)
-	if err != nil {
-		return 0, err
-	}
-	v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
-	if err != nil {
-		return 0, nodeError(n, "%s must be an integer, got %q", what, s)
-	}
-	return v, nil
-}
-
-// durationValue parses a duration. Bare numbers are milliseconds, as in
-// Apache Camel; strings such as "1.5s" or "200ms" use Go duration syntax.
-func durationValue(n *yaml.Node, what string) (time.Duration, error) {
-	s, err := scalar(n, what)
-	if err != nil {
-		return 0, err
-	}
-	s = strings.TrimSpace(s)
-	if ms, err := strconv.ParseInt(s, 10, 64); err == nil {
-		if ms < 0 {
-			return 0, nodeError(n, "%s must not be negative", what)
-		}
-		return time.Duration(ms) * time.Millisecond, nil
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0, nodeError(n, "%s must be milliseconds or a Go duration (e.g. 500ms, 2s), got %q", what, s)
-	}
-	if d < 0 {
-		return 0, nodeError(n, "%s must not be negative", what)
-	}
-	return d, nil
 }
 
 // stringList accepts either a scalar or a sequence of scalars.

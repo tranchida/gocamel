@@ -97,59 +97,136 @@ func languageValue(n *yaml.Node, lang string) (string, error) {
 	return scalar(n, lang)
 }
 
-// endpointURI builds an endpoint URI from either a scalar ("direct:a") or a
-// mapping with "uri" and optional "parameters", which are appended to the URI
-// query string in declaration order.
-func endpointURI(n *yaml.Node, what string, extraKeys ...string) (string, *mapping, error) {
+type parsedEndpoint struct {
+	resolvedURI   string
+	displayURI    string
+	scheme        string
+	paramsDisplay map[string]string
+	hasUnresolved bool
+	mapping       *mapping
+	line          int
+	column        int
+}
+
+// parseEndpointURI builds an endpoint URI from either a scalar ("direct:a") or
+// a mapping with "uri" and optional "parameters", resolving {{prop:...}} and
+// {{secret:...}} placeholders while producing a safe redacted display URI for
+// graphs and error messages.
+func (l *loader) parseEndpointURI(n *yaml.Node, what string, isDynamicTemplate bool, extraKeys ...string) (*parsedEndpoint, error) {
 	n = resolve(n)
 	if n != nil && n.Kind == yaml.ScalarNode {
 		if n.Value == "" {
-			return "", nil, nodeError(n, "%s URI must not be empty", what)
+			return nil, nodeError(n, "%s URI must not be empty", what)
 		}
-		return n.Value, nil, nil
+		resolved, display, hasUnresolved, err := l.resolveURIText(n, n.Value)
+		if err != nil {
+			return nil, err
+		}
+		scheme, err := l.validateEndpoint(n, resolved, display, hasUnresolved, isDynamicTemplate)
+		if err != nil {
+			return nil, err
+		}
+		return &parsedEndpoint{
+			resolvedURI:   resolved,
+			displayURI:    display,
+			scheme:        scheme,
+			hasUnresolved: hasUnresolved,
+			line:          n.Line,
+			column:        n.Column,
+		}, nil
 	}
+
 	m, err := asMapping(n, what, append([]string{"uri", "parameters"}, extraKeys...)...)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	uri, err := m.requiredStr("uri", what)
+	rawURI, err := m.requiredStr("uri", what)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	uri, err = appendParameters(uri, m.get("parameters"))
+	uriNode := m.get("uri")
+	resolved, display, hasUnresolved, err := l.resolveURIText(uriNode, rawURI)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	return uri, m, nil
+	resolved, display, paramsDisplay, paramUnresolved, err := l.appendParameters(resolved, display, m.get("parameters"))
+	if err != nil {
+		return nil, err
+	}
+	hasUnresolved = hasUnresolved || paramUnresolved
+	scheme, err := l.validateEndpoint(uriNode, resolved, display, hasUnresolved, isDynamicTemplate)
+	if err != nil {
+		return nil, err
+	}
+	return &parsedEndpoint{
+		resolvedURI:   resolved,
+		displayURI:    display,
+		scheme:        scheme,
+		paramsDisplay: paramsDisplay,
+		hasUnresolved: hasUnresolved,
+		mapping:       m,
+		line:          m.node.Line,
+		column:        m.node.Column,
+	}, nil
 }
 
-func appendParameters(uri string, params *yaml.Node) (string, error) {
+func (l *loader) appendParameters(resolvedURI, displayURI string, params *yaml.Node) (string, string, map[string]string, bool, error) {
 	if params == nil {
-		return uri, nil
+		return resolvedURI, displayURI, nil, false, nil
 	}
 	pm, err := asMapping(params, "parameters")
 	if err != nil {
-		return "", err
+		return "", "", nil, false, err
 	}
 	if len(pm.keys) == 0 {
-		return uri, nil
+		return resolvedURI, displayURI, nil, false, nil
 	}
-	var sb strings.Builder
-	sb.WriteString(uri)
-	sep := "?"
-	if strings.Contains(uri, "?") {
-		sep = "&"
+
+	var resolvedSB strings.Builder
+	var displaySB strings.Builder
+	resolvedSB.WriteString(resolvedURI)
+	displaySB.WriteString(displayURI)
+
+	resSep := "?"
+	if strings.Contains(resolvedURI, "?") {
+		resSep = "&"
 	}
+	dispSep := "?"
+	if strings.Contains(displayURI, "?") {
+		dispSep = "&"
+	}
+
+	paramsDisplay := make(map[string]string, len(pm.keys))
+	hasUnresolved := false
+
 	for _, k := range pm.keys {
-		v, err := scalar(pm.get(k.Value), "parameter "+k.Value)
+		vn := pm.get(k.Value)
+		rawVal, err := scalar(vn, "parameter "+k.Value)
 		if err != nil {
-			return "", err
+			return "", "", nil, false, err
 		}
-		sb.WriteString(sep)
-		sb.WriteString(url.QueryEscape(k.Value))
-		sb.WriteByte('=')
-		sb.WriteString(url.QueryEscape(v))
-		sep = "&"
+		resolvedVal, unresolved, err := l.resolveScalarText(vn, rawVal, true)
+		if err != nil {
+			return "", "", nil, false, err
+		}
+		if unresolved {
+			hasUnresolved = true
+		}
+
+		dispVal := redactParameterDisplay(k.Value, rawVal)
+		paramsDisplay[k.Value] = dispVal
+
+		resolvedSB.WriteString(resSep)
+		resolvedSB.WriteString(url.QueryEscape(k.Value))
+		resolvedSB.WriteByte('=')
+		resolvedSB.WriteString(url.QueryEscape(resolvedVal))
+		resSep = "&"
+
+		displaySB.WriteString(dispSep)
+		displaySB.WriteString(k.Value)
+		displaySB.WriteByte('=')
+		displaySB.WriteString(dispVal)
+		dispSep = "&"
 	}
-	return sb.String(), nil
+	return resolvedSB.String(), displaySB.String(), paramsDisplay, hasUnresolved, nil
 }
