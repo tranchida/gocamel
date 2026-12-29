@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v1.4.0] - 2026-12-29
+
+Feature release bringing full EIP coverage to the YAML Route DSL (`aggregate`, `circuitBreaker`, `claimCheck`, `loadBalance`, `resequence`, `saga`, route-level `onException`, `split` by `xpath`, and `rss` data format), adding five built-in core `AggregationStrategy` implementations, and introducing a persistent NATS JetStream KeyValue `AggregationRepository` (`NATSKVAggregationRepository`) in `components/nats`. No breaking change. Every component, DSL and observability module at v1.4.0 requires core v1.4.0.
+
 ### Added
 
 - **Core built-in aggregation strategies & helpers**: added `GroupedBodyAggregationStrategy` (`NewGroupedBodyAggregationStrategy`), `GroupedMessageAggregationStrategy` (`NewGroupedMessageAggregationStrategy`), `UseLatestAggregationStrategy` (`NewUseLatestAggregationStrategy`), `UseOriginalAggregationStrategy` (`NewUseOriginalAggregationStrategy`), and `StringConcatAggregationStrategy` (`NewStringConcatAggregationStrategy`); exported `ErrorPattern(pattern)` for substring/wildcard matching in `OnException`; exported lossless `MarshalExchangeData` and `UnmarshalExchangeData` helpers shared across persistent repositories.

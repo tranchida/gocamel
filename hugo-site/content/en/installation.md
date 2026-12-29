@@ -10,22 +10,22 @@ weight = 20
 ## Install
 
 ```bash
-go get github.com/tranchida/gocamel@v1.3.0
+go get github.com/tranchida/gocamel@v1.4.0
 ```
 
 Or add to `go.mod`:
 
 ```go
-require github.com/tranchida/gocamel v1.3.0
+require github.com/tranchida/gocamel v1.4.0
 ```
 
 To use optional components, install the individual modules:
 
 ```bash
-go get github.com/tranchida/gocamel/components/kafka@v1.3.0
-go get github.com/tranchida/gocamel/components/grpc@v1.3.0
-go get github.com/tranchida/gocamel/components/redis@v1.3.0
-go get github.com/tranchida/gocamel/components/nats@v1.3.0
+go get github.com/tranchida/gocamel/components/kafka@v1.4.0
+go get github.com/tranchida/gocamel/components/grpc@v1.4.0
+go get github.com/tranchida/gocamel/components/redis@v1.4.0
+go get github.com/tranchida/gocamel/components/nats@v1.4.0
 ```
 
 Then:

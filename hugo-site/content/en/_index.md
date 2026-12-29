@@ -5,7 +5,7 @@ weight = 0
   list = "always"
 +++
 
-**Latest release: v1.3.0 · Go 1.27.0 or later.** [Release notes](releases/v1.3.0/)
+**Latest release: v1.4.0 · Go 1.27.0 or later.** [Release notes](releases/v1.4.0/)
 
 
 **Enterprise Integration Framework for Go**
