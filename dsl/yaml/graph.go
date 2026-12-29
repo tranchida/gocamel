@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 )
 
 // Graph is the structured, secret-free representation of a YAML route document
@@ -24,21 +25,37 @@ type Graph struct {
 // BeanRef identifies a registry bean referenced by a route.
 type BeanRef struct {
 	Name string `json:"name"`
-	Kind string `json:"kind"` // "process" | "aggregationStrategy" | "idempotentRepository"
+	Kind string `json:"kind"` // "process" | "aggregationStrategy" | "aggregationRepository" | "claimCheckRepository" | "loadBalancerStrategy" | "sagaRepository" | "idempotentRepository"
 }
 
 // RouteSpec describes one parsed YAML route.
 type RouteSpec struct {
-	ID             string            `json:"id,omitempty"`
-	Description    string            `json:"description,omitempty"`
-	MessageHistory bool              `json:"messageHistory,omitempty"`
-	From           EndpointNode      `json:"from"`
-	ErrorHandler   *ErrorHandlerNode `json:"errorHandler,omitempty"`
-	Steps          []*StepNode       `json:"steps,omitempty"`
-	Properties     []string          `json:"properties,omitempty"`
-	Secrets        []string          `json:"secrets,omitempty"`
-	Line           int               `json:"line"`
-	Column         int               `json:"column"`
+	ID             string             `json:"id,omitempty"`
+	Description    string             `json:"description,omitempty"`
+	MessageHistory bool               `json:"messageHistory,omitempty"`
+	From           EndpointNode       `json:"from"`
+	ErrorHandler   *ErrorHandlerNode  `json:"errorHandler,omitempty"`
+	OnExceptions   []*OnExceptionNode `json:"onExceptions,omitempty"`
+	Steps          []*StepNode        `json:"steps,omitempty"`
+	Properties     []string           `json:"properties,omitempty"`
+	Secrets        []string           `json:"secrets,omitempty"`
+	Line           int                `json:"line"`
+	Column         int                `json:"column"`
+}
+
+// OnExceptionNode describes one route-level onException clause.
+type OnExceptionNode struct {
+	ID                 string      `json:"id"`
+	Exceptions         []string    `json:"exceptions,omitempty"`
+	Handled            bool        `json:"handled,omitempty"`
+	Continued          bool        `json:"continued,omitempty"`
+	MaxRedeliveries    *int        `json:"maxRedeliveries,omitempty"`
+	RedeliveryDelay    string      `json:"redeliveryDelay,omitempty"`
+	BackOffMultiplier  *float64    `json:"backOffMultiplier,omitempty"`
+	MaxRedeliveryDelay string      `json:"maximumRedeliveryDelay,omitempty"`
+	Steps              []*StepNode `json:"steps,omitempty"`
+	Line               int         `json:"line"`
+	Column             int         `json:"column"`
 }
 
 // EndpointNode describes a route endpoint with credentials masked and secret
@@ -210,6 +227,27 @@ func (r *RouteSpec) FlowGraph() *FlowGraph {
 		})
 	}
 
+	for _, oe := range r.OnExceptions {
+		label := "onException *"
+		if len(oe.Exceptions) > 0 {
+			label = "onException " + strings.Join(oe.Exceptions, ", ")
+		}
+		fg.Nodes = append(fg.Nodes, GraphNode{
+			ID:     oe.ID,
+			Kind:   "onException",
+			Label:  label,
+			Line:   oe.Line,
+			Column: oe.Column,
+		})
+		fg.Edges = append(fg.Edges, GraphEdge{
+			From:  fromID,
+			To:    oe.ID,
+			Label: label,
+			Kind:  "error",
+		})
+		appendStepFlow(fg, []string{oe.ID}, oe.Steps)
+	}
+
 	appendStepFlow(fg, []string{fromID}, r.Steps)
 	return fg
 }
@@ -330,9 +368,76 @@ func appendStepFlow(fg *FlowGraph, frontier []string, steps []*StepNode) []strin
 			} else {
 				cur = []string{s.ID}
 			}
-		case "split", "loop", "multicast", "pipeline":
+		case "circuitBreaker":
+			var exits []string
+			for _, br := range s.Branches {
+				fg.Nodes = append(fg.Nodes, GraphNode{
+					ID:     br.ID,
+					Kind:   br.Kind,
+					Label:  br.Label,
+					Line:   br.Line,
+					Column: br.Column,
+				})
+				ek := "branch"
+				if br.Kind == "onFallback" {
+					ek = "error"
+				}
+				fg.Edges = append(fg.Edges, GraphEdge{
+					From:  s.ID,
+					To:    br.ID,
+					Label: br.Label,
+					Kind:  ek,
+				})
+				exits = append(exits, appendStepFlow(fg, []string{br.ID}, br.Steps)...)
+			}
+			cur = exits
+		case "saga":
+			prev := []string{s.ID}
+			for _, br := range s.Branches {
+				if len(br.Steps) == 0 {
+					continue
+				}
+				act := br.Steps[0]
+				fg.Nodes = append(fg.Nodes, GraphNode{
+					ID:     act.ID,
+					Kind:   act.Kind,
+					Label:  act.Label,
+					URI:    act.URI,
+					Scheme: act.Scheme,
+					Line:   act.Line,
+					Column: act.Column,
+				})
+				for _, p := range prev {
+					fg.Edges = append(fg.Edges, GraphEdge{
+						From: p,
+						To:   act.ID,
+						Kind: "next",
+					})
+				}
+				if len(br.Steps) > 1 {
+					comp := br.Steps[1]
+					fg.Nodes = append(fg.Nodes, GraphNode{
+						ID:     comp.ID,
+						Kind:   comp.Kind,
+						Label:  comp.Label,
+						URI:    comp.URI,
+						Scheme: comp.Scheme,
+						Line:   comp.Line,
+						Column: comp.Column,
+					})
+					fg.Edges = append(fg.Edges, GraphEdge{
+						From:  act.ID,
+						To:    comp.ID,
+						Label: "compensate",
+						Kind:  "error",
+					})
+				}
+				prev = []string{act.ID}
+			}
+			cur = prev
+		case "split", "aggregate", "resequence", "loop", "multicast", "loadBalance", "pipeline":
 			if len(s.Steps) > 0 {
-				if s.Kind == "multicast" {
+				if s.Kind == "multicast" || s.Kind == "loadBalance" {
 					var exits []string
 					for _, child := range s.Steps {
 						exits = append(exits, appendStepFlow(fg, []string{s.ID}, []*StepNode{child})...)

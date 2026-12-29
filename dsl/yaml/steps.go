@@ -40,10 +40,16 @@ func init() {
 		"filter":             stepFilter,
 		"choice":             stepChoice,
 		"split":              stepSplit,
+		"aggregate":          stepAggregate,
+		"resequence":         stepResequence,
 		"loop":               stepLoop,
 		"multicast":          stepMulticast,
+		"loadBalance":        stepLoadBalance,
 		"pipeline":           stepPipeline,
 		"doTry":              stepDoTry,
+		"circuitBreaker":     stepCircuitBreaker,
+		"claimCheck":         stepClaimCheck,
+		"saga":               stepSaga,
 		"delay":              stepDelay,
 		"throttle":           stepThrottle,
 		"sample":             stepSample,
@@ -243,10 +249,55 @@ func lookupBean[T any](l *loader, n *yaml.Node, what string) (T, string, error) 
 	return typed, name, nil
 }
 
+func builtinAggregationStrategy(name string) (gocamel.AggregationStrategy, bool) {
+	switch name {
+	case "groupedBody":
+		return gocamel.NewGroupedBodyAggregationStrategy(), true
+	case "groupedMessage":
+		return gocamel.NewGroupedMessageAggregationStrategy(), true
+	case "useLatest":
+		return gocamel.NewUseLatestAggregationStrategy(), true
+	case "useOriginal":
+		return gocamel.NewUseOriginalAggregationStrategy(), true
+	case "stringConcat":
+		return gocamel.NewStringConcatAggregationStrategy(""), true
+	default:
+		return nil, false
+	}
+}
+
 func (l *loader) aggregationStrategy(m *mapping) (gocamel.AggregationStrategy, string, error) {
 	n := m.get("aggregationStrategy")
 	if n == nil {
 		return nil, "", nil
+	}
+	rawName, err := scalar(n, "aggregationStrategy")
+	if err != nil {
+		return nil, "", err
+	}
+	name, unresolved, err := l.resolveScalarText(n, rawName, false)
+	if err != nil {
+		return nil, "", err
+	}
+	if !unresolved {
+		// Registry beans take precedence over built-in strategy names.
+		regCtx := l.ctx
+		if l.dryRun {
+			regCtx = l.opts.validationCtx
+		}
+		if regCtx != nil {
+			if val, ok := regCtx.GetComponentRegistry().Lookup(name); ok {
+				l.recordBean(name, "aggregationStrategy")
+				typed, ok := val.(gocamel.AggregationStrategy)
+				if !ok {
+					return nil, "", nodeError(n, "aggregationStrategy %q has type %T, which does not implement %T", name, val, (*gocamel.AggregationStrategy)(nil))
+				}
+				return typed, name, nil
+			}
+		}
+		if builtin, ok := builtinAggregationStrategy(name); ok {
+			return builtin, name, nil
+		}
 	}
 	return lookupBean[gocamel.AggregationStrategy](l, n, "aggregationStrategy")
 }
@@ -915,16 +966,17 @@ func stepChoice(l *loader, b *gocamel.RouteBuilder, n *yaml.Node, stepID string)
 //
 //	split:
 //	  tokenize: ","            # split the body (as a string) on a token
+//	  xpath: "/orders/order"   # or split an XML document by XPath
 //	  simple: "${body}"        # or split the result of an expression
 //	  parallelProcessing: true
 //	  maxConcurrency: 4
 //	  aggregationStrategy: myStrategy
 //	  steps: [...]
 //
-// When both are given, the expression result is converted to a string and
-// split on the token.
+// When both tokenize and simple/constant are given, the expression result is
+// converted to a string and split on the token.
 func stepSplit(l *loader, b *gocamel.RouteBuilder, n *yaml.Node, stepID string) (*StepNode, error) {
-	allowed := append([]string{"tokenize", "parallelProcessing", "maxConcurrency", "aggregationStrategy", "steps"}, expressionKeys...)
+	allowed := append([]string{"tokenize", "xpath", "parallelProcessing", "maxConcurrency", "aggregationStrategy", "steps"}, expressionKeys...)
 	m, err := asMapping(n, "split", allowed...)
 	if err != nil {
 		return nil, err
@@ -937,44 +989,62 @@ func stepSplit(l *loader, b *gocamel.RouteBuilder, n *yaml.Node, stepID string) 
 	if err != nil {
 		return nil, err
 	}
-	if !hasExpr && !hasToken {
-		return nil, nodeError(n, "split requires an expression (simple) or a tokenize token")
+	xpathExpr, rawXPath, hasXPath, xpathUnresolved, err := l.splitXPath(m)
+	if err != nil {
+		return nil, err
+	}
+	if hasXPath && (hasExpr || hasToken) {
+		return nil, nodeError(n, "split: xpath cannot be combined with tokenize or another expression")
+	}
+	if !hasExpr && !hasToken && !hasXPath {
+		return nil, nodeError(n, "split requires an expression (simple), xpath, or a tokenize token")
 	}
 
-	var value func(*gocamel.Exchange) (any, error)
-	switch {
-	case hasExpr && e.isSimple():
-		_, t, err := l.resolveSimpleText(e, "split")
-		if err != nil {
-			return nil, err
+	var expr func(*gocamel.Exchange) (any, error)
+	if hasXPath {
+		if !xpathUnresolved {
+			compiledXPath, err := gocamel.CompileXPath(xpathExpr)
+			if err != nil {
+				return nil, nodeError(m.get("xpath"), "split: invalid xpath expression %q: %v", rawXPath, err)
+			}
+			expr = compiledXPath.Split
 		}
-		if t != nil {
-			value = t.EvaluateValue
-		}
-	case hasExpr:
-		res, _, err := l.resolveScalarText(e.node, e.text, false)
-		if err != nil {
-			return nil, err
-		}
-		value = func(*gocamel.Exchange) (any, error) { return res, nil }
-	default:
-		value = func(ex *gocamel.Exchange) (any, error) { return ex.GetIn().GetBody(), nil }
-	}
-	expr := value
-	if hasToken && value != nil {
-		expr = func(ex *gocamel.Exchange) (any, error) {
-			v, err := value(ex)
+	} else {
+		var value func(*gocamel.Exchange) (any, error)
+		switch {
+		case hasExpr && e.isSimple():
+			_, t, err := l.resolveSimpleText(e, "split")
 			if err != nil {
 				return nil, err
 			}
-			data, err := gocamel.PayloadBytes(v)
+			if t != nil {
+				value = t.EvaluateValue
+			}
+		case hasExpr:
+			res, _, err := l.resolveScalarText(e.node, e.text, false)
 			if err != nil {
-				return nil, fmt.Errorf("split: tokenize: %w", err)
+				return nil, err
 			}
-			if len(data) == 0 {
-				return []string{}, nil
+			value = func(*gocamel.Exchange) (any, error) { return res, nil }
+		default:
+			value = func(ex *gocamel.Exchange) (any, error) { return ex.GetIn().GetBody(), nil }
+		}
+		expr = value
+		if hasToken && value != nil {
+			expr = func(ex *gocamel.Exchange) (any, error) {
+				v, err := value(ex)
+				if err != nil {
+					return nil, err
+				}
+				data, err := gocamel.PayloadBytes(v)
+				if err != nil {
+					return nil, fmt.Errorf("split: tokenize: %w", err)
+				}
+				if len(data) == 0 {
+					return []string{}, nil
+				}
+				return strings.Split(string(data), token), nil
 			}
-			return strings.Split(string(data), token), nil
 		}
 	}
 
@@ -1016,6 +1086,9 @@ func stepSplit(l *loader, b *gocamel.RouteBuilder, n *yaml.Node, stepID string) 
 	if hasToken {
 		attrs["tokenize"] = rawToken
 	}
+	if hasXPath {
+		attrs["xpath"] = rawXPath
+	}
 	if m.has("parallelProcessing") && !parallelUnresolved {
 		attrs["parallelProcessing"] = strconv.FormatBool(parallel)
 	}
@@ -1053,6 +1126,257 @@ func (l *loader) splitToken(m *mapping) (resolved, raw string, ok bool, err erro
 		return "", "", false, nodeError(n, "tokenize token must not be empty")
 	}
 	return resolved, raw, true, nil
+}
+
+// splitXPath reads "xpath: /orders/order" or "xpath: {expression: /orders/order}".
+func (l *loader) splitXPath(m *mapping) (resolved, raw string, ok, unresolved bool, err error) {
+	n := m.get("xpath")
+	if n == nil {
+		return "", "", false, false, nil
+	}
+	resolved, raw, _, _, err = l.nameOrMapping(n, "xpath", "expression", false)
+	if err != nil {
+		return "", "", false, false, err
+	}
+	unresolved = strings.Contains(resolved, "{{")
+	if raw == "" || (!unresolved && resolved == "") {
+		return "", "", false, false, nodeError(n, "xpath expression must not be empty")
+	}
+	return resolved, raw, true, unresolved, nil
+}
+
+// stepAggregate maps the Aggregator EIP:
+//
+//	aggregate:
+//	  correlationExpression:
+//	    simple: "${header.orderId}"
+//	  completionSize: 2
+//	  completionTimeout: 30s
+//	  completionPredicate:
+//	    simple: "${exchangeProperty.CamelAggregatorSize} >= 2"
+//	  aggregationStrategy: groupedMessage  # optional; defaults to groupedBody
+//	  aggregationRepository: myRepo        # optional; defaults to in-memory repository
+//	  steps:                               # optional; nested downstream steps
+//	    - to: direct:combined
+func stepAggregate(l *loader, b *gocamel.RouteBuilder, n *yaml.Node, stepID string) (*StepNode, error) {
+	m, err := asMapping(
+		n,
+		"aggregate",
+		"correlationExpression",
+		"completionSize",
+		"completionTimeout",
+		"completionPredicate",
+		"aggregationStrategy",
+		"aggregationRepository",
+		"steps",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	corrNode := m.get("correlationExpression")
+	if corrNode == nil {
+		return nil, nodeError(n, "aggregate requires a \"correlationExpression\"")
+	}
+	corrExpr, err := parseNamedExpression(corrNode, "aggregate correlationExpression", true)
+	if err != nil {
+		return nil, err
+	}
+	var corrFn func(*gocamel.Exchange) string
+	if corrExpr.isSimple() {
+		_, tmpl, err := l.resolveSimpleText(corrExpr, "aggregate correlationExpression")
+		if err != nil {
+			return nil, err
+		}
+		corrFn = func(ex *gocamel.Exchange) string {
+			val, evalErr := tmpl.EvaluateAsString(ex)
+			if evalErr != nil {
+				gocamel.LogError("aggregate: failed to evaluate correlationExpression", "error", evalErr)
+				return ""
+			}
+			return val
+		}
+	} else {
+		resolvedConst, _, err := l.resolveScalarText(corrExpr.node, corrExpr.text, false)
+		if err != nil {
+			return nil, err
+		}
+		corrFn = func(*gocamel.Exchange) string {
+			return resolvedConst
+		}
+	}
+
+	attrs := map[string]string{}
+
+	compSize, hasSize, sizeUnresolved, err := l.intOpt(m, "completionSize")
+	if err != nil {
+		return nil, err
+	}
+	if hasSize {
+		if !sizeUnresolved && compSize <= 0 {
+			return nil, nodeError(m.get("completionSize"), "aggregate completionSize must be positive, got %d", compSize)
+		}
+		if sizeUnresolved {
+			rawSize, _ := scalar(m.get("completionSize"), "completionSize")
+			attrs["completionSize"] = rawSize
+		} else {
+			attrs["completionSize"] = strconv.FormatInt(compSize, 10)
+		}
+	}
+
+	compTimeout, rawTimeout, hasTimeout, timeoutUnresolved, err := l.durationOpt(m, "completionTimeout")
+	if err != nil {
+		return nil, err
+	}
+	if hasTimeout {
+		if !timeoutUnresolved && compTimeout <= 0 {
+			return nil, nodeError(m.get("completionTimeout"), "aggregate completionTimeout must be positive, got %s", compTimeout)
+		}
+		if timeoutUnresolved {
+			attrs["completionTimeout"] = rawTimeout
+		} else {
+			attrs["completionTimeout"] = compTimeout.String()
+		}
+	}
+
+	var predFn func(*gocamel.Exchange) bool
+	hasPred := false
+	if predNode := m.get("completionPredicate"); predNode != nil {
+		hasPred = true
+		predExpr, err := parseNamedExpression(predNode, "aggregate completionPredicate", false)
+		if err != nil {
+			return nil, err
+		}
+		resolvedPred, err := l.requireSimple(predExpr, "aggregate completionPredicate")
+		if err != nil {
+			return nil, err
+		}
+		attrs["completionPredicate"] = predExpr.text
+		if b != nil || !strings.Contains(resolvedPred, "{{") {
+			predTmpl, err := gocamel.ParseSimpleTemplate(resolvedPred)
+			if err != nil {
+				return nil, nodeError(predExpr.node, "aggregate completionPredicate: invalid simple predicate %q: %v", predExpr.text, err)
+			}
+			if err := predTmpl.PredicateError(); err != nil {
+				return nil, nodeError(predExpr.node, "aggregate completionPredicate: invalid simple predicate %q: %v", predExpr.text, err)
+			}
+			predFn = func(ex *gocamel.Exchange) bool {
+				matched, evalErr := predTmpl.EvaluateAsBool(ex)
+				if evalErr != nil {
+					gocamel.LogError("aggregate: failed to evaluate completionPredicate", "error", evalErr)
+					return false
+				}
+				return matched
+			}
+		}
+	}
+
+	if !hasSize && !hasTimeout && !hasPred {
+		return nil, nodeError(n, "aggregate requires at least one completion condition (completionSize, completionTimeout, or completionPredicate)")
+	}
+
+	strategy, stratName, err := l.aggregationStrategy(m)
+	if err != nil {
+		return nil, err
+	}
+	if strategy == nil && stratName == "" {
+		strategy = gocamel.NewGroupedBodyAggregationStrategy()
+		stratName = "groupedBody"
+	}
+	if stratName != "" {
+		attrs["aggregationStrategy"] = stratName
+	}
+
+	var repo gocamel.AggregationRepository = gocamel.NewMemoryAggregationRepository()
+	var repoName string
+	if rn := m.get("aggregationRepository"); rn != nil {
+		if repo, repoName, err = lookupBean[gocamel.AggregationRepository](l, rn, "aggregationRepository"); err != nil {
+			return nil, err
+		}
+		if repoName != "" {
+			attrs["aggregationRepository"] = repoName
+		}
+	}
+
+	var childContainer gocamel.ProcessorContainer
+	hasSteps := false
+	if stepsNode := resolve(m.get("steps")); stepsNode != nil && !(stepsNode.Kind == yaml.ScalarNode && stepsNode.Tag == "!!null") {
+		hasSteps = true
+	}
+
+	if b != nil {
+		agg := gocamel.NewAggregator(corrFn, strategy, repo)
+		if hasSize && !sizeUnresolved {
+			agg.SetCompletionSize(int(compSize))
+		}
+		if hasTimeout && !timeoutUnresolved {
+			agg.SetCompletionTimeout(compTimeout)
+		}
+		if predFn != nil {
+			agg.SetCompletionPredicate(predFn)
+		}
+		b.Aggregate(agg)
+		if hasSteps {
+			pipe := gocamel.NewPipeline()
+			b.Process(pipe)
+			childContainer = pipe
+		}
+	}
+
+	var children []*StepNode
+	if hasSteps {
+		children, err = l.within(b, childContainer, m.get("steps"), "aggregate", stepID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(attrs) == 0 {
+		attrs = nil
+	}
+
+	return &StepNode{
+		ID:         stepID,
+		Kind:       "aggregate",
+		Label:      "aggregate " + truncateSnippet(corrExpr.text, 36),
+		Expression: exprNode(corrExpr),
+		Ref:        stratName,
+		Attributes: attrs,
+		Steps:      children,
+		Line:       m.node.Line,
+		Column:     m.node.Column,
+	}, nil
+}
+
+// parseNamedExpression parses a nested expression node (such as
+// correlationExpression or completionPredicate). It accepts either a mapping
+// ({ simple: "...", constant: "...", expression: ... }) or a scalar Simple
+// expression shorthand ("${header.key}").
+func parseNamedExpression(n *yaml.Node, what string, allowConstant bool) (*expression, error) {
+	r := resolve(n)
+	if r != nil && r.Kind == yaml.ScalarNode && r.Tag != "!!null" {
+		text, err := scalar(r, what)
+		if err != nil {
+			return nil, err
+		}
+		return &expression{language: langSimple, text: text, node: r}, nil
+	}
+	allowed := []string{langSimple, "expression"}
+	if allowConstant {
+		allowed = expressionKeys
+	}
+	em, err := asMapping(n, what, allowed...)
+	if err != nil {
+		return nil, err
+	}
+	e, err := requiredExpression(em, what)
+	if err != nil {
+		return nil, err
+	}
+	if !allowConstant && !e.isSimple() {
+		return nil, nodeError(e.node, "%s only supports the simple language", what)
+	}
+	return e, nil
 }
 
 func stepLoop(l *loader, b *gocamel.RouteBuilder, n *yaml.Node, stepID string) (*StepNode, error) {
@@ -1707,9 +2031,9 @@ func stepUnmarshal(l *loader, b *gocamel.RouteBuilder, n *yaml.Node, stepID stri
 }
 
 // dataFormat maps "marshal: {json: {...}}" style steps. Supported formats:
-// json, xml, csv, zip and tarGz.
+// json, xml, csv, zip, tarGz and rss.
 func (l *loader) dataFormat(b *gocamel.RouteBuilder, n *yaml.Node, what string, marshal bool, stepID string) (*StepNode, error) {
-	formats := []string{"json", "xml", "csv", "zip", "tarGz"}
+	formats := []string{"json", "xml", "csv", "zip", "tarGz", "rss"}
 	m, err := asMapping(n, what, formats...)
 	if err != nil {
 		return nil, err
@@ -1803,6 +2127,17 @@ func (l *loader) dataFormat(b *gocamel.RouteBuilder, n *yaml.Node, what string, 
 				b.MarshalTarGz()
 			} else {
 				b.UnmarshalTarGz()
+			}
+		}
+	case "rss":
+		if _, err := stepMapping(opts, what+" rss"); err != nil {
+			return nil, err
+		}
+		if b != nil {
+			if marshal {
+				b.Marshal(gocamel.NewRSSDataFormat())
+			} else {
+				b.Unmarshal(gocamel.NewRSSDataFormat())
 			}
 		}
 	}

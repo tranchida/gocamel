@@ -103,6 +103,10 @@ type loader struct {
 	// Resolved secret values tracked for error scrubbing (never exported)
 	secretSet       map[string]struct{}
 	resolvedSecrets []string
+
+	// Shared default in-memory Claim Check repository for claimCheck steps
+	// that omit an explicit repository bean reference.
+	defaultClaimCheckRepo gocamel.ClaimCheckRepository
 }
 
 func newLoader(ctx *gocamel.CamelContext, dryRun bool, opts loadOptions) *loader {
@@ -255,7 +259,7 @@ func (l *loader) entry(n *yaml.Node) (*gocamel.Route, *RouteSpec, error) {
 }
 
 func (l *loader) route(n *yaml.Node) (*gocamel.Route, *RouteSpec, error) {
-	m, err := asMapping(n, "route", "id", "description", "from", "errorHandler", "messageHistory")
+	m, err := asMapping(n, "route", "id", "description", "from", "errorHandler", "onException", "messageHistory")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -371,7 +375,183 @@ func (l *loader) routeSettings(b *gocamel.RouteBuilder, m *mapping, spec *RouteS
 		}
 		spec.ErrorHandler = ehNode
 	}
+	if oe := m.get("onException"); oe != nil {
+		clauses, err := l.onExceptions(b, oe, spec.ID)
+		if err != nil {
+			return err
+		}
+		spec.OnExceptions = clauses
+	}
 	return nil
+}
+
+// onExceptions maps route-level onException clauses:
+//
+//	onException:
+//	  - exception:
+//	      - "timeout"
+//	    maximumRedeliveries: 2
+//	    redeliveryDelay: 100ms
+//	    backOffMultiplier: 2
+//	    maximumRedeliveryDelay: 5s
+//	    handled: true
+//	    continued: false
+//	    steps:
+//	      - to: mock:recovered
+func (l *loader) onExceptions(b *gocamel.RouteBuilder, n *yaml.Node, routeID string) ([]*OnExceptionNode, error) {
+	r := resolve(n)
+	if r == nil || r.Kind != yaml.SequenceNode || len(r.Content) == 0 {
+		return nil, nodeError(n, "onException must be a non-empty list")
+	}
+	prefix := routeID
+	if prefix == "" {
+		prefix = fmt.Sprintf("route-%d", l.routeIndex-1)
+	}
+	out := make([]*OnExceptionNode, 0, len(r.Content))
+	for i, item := range r.Content {
+		cm, err := asMapping(
+			item,
+			"onException",
+			"exception",
+			"maximumRedeliveries",
+			"redeliveryDelay",
+			"backOffMultiplier",
+			"maximumRedeliveryDelay",
+			"handled",
+			"continued",
+			"steps",
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		rawPatterns, err := stringList(cm.get("exception"), "exception")
+		if err != nil {
+			return nil, err
+		}
+		patterns := make([]string, len(rawPatterns))
+		excNode := cm.get("exception")
+		for j, rp := range rawPatterns {
+			res, _, err := l.resolveScalarText(excNode, rp, false)
+			if err != nil {
+				return nil, err
+			}
+			patterns[j] = res
+		}
+		targets := make([]any, 0, max(len(patterns), 1))
+		if len(patterns) == 0 {
+			targets = append(targets, gocamel.ErrorPattern("*"))
+		} else {
+			for _, pat := range patterns {
+				targets = append(targets, gocamel.ErrorPattern(pat))
+			}
+		}
+
+		clauseID := fmt.Sprintf("%s/onException-%d", prefix, i)
+		oeNode := &OnExceptionNode{
+			ID:         clauseID,
+			Exceptions: rawPatterns,
+			Line:       cm.node.Line,
+			Column:     cm.node.Column,
+		}
+
+		var def *gocamel.OnExceptionDefinition
+		if b != nil {
+			def = b.OnException(targets...)
+		}
+
+		if maxRedeliv, ok, unres, err := l.intOpt(cm, "maximumRedeliveries"); err != nil {
+			return nil, err
+		} else if ok && !unres {
+			if maxRedeliv < 0 {
+				return nil, nodeError(cm.get("maximumRedeliveries"), "maximumRedeliveries must be >= 0, got %d", maxRedeliv)
+			}
+			v := int(maxRedeliv)
+			oeNode.MaxRedeliveries = &v
+			if def != nil {
+				def.MaximumRedeliveries(v)
+			}
+		}
+
+		if d, rawD, ok, unres, err := l.durationOpt(cm, "redeliveryDelay"); err != nil {
+			return nil, err
+		} else if ok {
+			if unres {
+				oeNode.RedeliveryDelay = rawD
+			} else {
+				oeNode.RedeliveryDelay = d.String()
+				if def != nil {
+					def.RedeliveryDelay(d)
+				}
+			}
+		}
+
+		if s, _, ok, unres, err := l.strOpt(cm, "backOffMultiplier", false); err != nil {
+			return nil, err
+		} else if ok && !unres {
+			var f float64
+			if _, err := fmt.Sscanf(s, "%g", &f); err != nil || f < 1 {
+				return nil, nodeError(cm.get("backOffMultiplier"), "backOffMultiplier must be >= 1, got %q", s)
+			}
+			oeNode.BackOffMultiplier = &f
+			if def != nil {
+				def.BackOffMultiplier(f)
+			}
+		}
+
+		if d, rawD, ok, unres, err := l.durationOpt(cm, "maximumRedeliveryDelay"); err != nil {
+			return nil, err
+		} else if ok {
+			if !unres && d <= 0 {
+				return nil, nodeError(cm.get("maximumRedeliveryDelay"), "maximumRedeliveryDelay must be positive, got %s", d)
+			}
+			if unres {
+				oeNode.MaxRedeliveryDelay = rawD
+			} else {
+				oeNode.MaxRedeliveryDelay = d.String()
+				if def != nil {
+					def.MaximumRedeliveryDelay(d)
+				}
+			}
+		}
+
+		if handled, unres, err := l.boolOpt(cm, "handled"); err != nil {
+			return nil, err
+		} else if !unres && handled {
+			oeNode.Handled = true
+			if def != nil {
+				def.Handled(true)
+			}
+		}
+
+		if continued, unres, err := l.boolOpt(cm, "continued"); err != nil {
+			return nil, err
+		} else if !unres && continued {
+			oeNode.Continued = true
+			if def != nil {
+				def.Continued(true)
+			}
+		}
+
+		var handlerContainer gocamel.ProcessorContainer
+		if def != nil {
+			pipe := gocamel.NewPipeline()
+			def.Process(pipe)
+			handlerContainer = pipe
+		}
+
+		steps, err := l.within(b, handlerContainer, cm.get("steps"), "onException", clauseID)
+		if err != nil {
+			return nil, err
+		}
+		oeNode.Steps = steps
+
+		if def != nil {
+			def.End()
+		}
+		out = append(out, oeNode)
+	}
+	return out, nil
 }
 
 // errorHandler maps:

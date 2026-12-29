@@ -163,10 +163,12 @@ func (r *SQLAggregationRepository) InitDB(ctx context.Context) error {
 	return err
 }
 
-// Add adds or updates an exchange in the repository.
-func (r *SQLAggregationRepository) Add(ctx context.Context, key string, exchange *Exchange) error {
-	if r.initErr != nil {
-		return r.initErr
+// MarshalExchangeData serializes an Exchange into JSON while preserving []byte
+// bodies, headers, and properties so persistent repositories (SQL, NATS KV,
+// etc.) can round-trip binary payloads losslessly.
+func MarshalExchangeData(exchange *Exchange) ([]byte, error) {
+	if exchange == nil {
+		return nil, fmt.Errorf("exchange must not be nil")
 	}
 	data := ExchangeData{
 		Body:       exchange.GetIn().GetBody(),
@@ -178,7 +180,38 @@ func (r *SQLAggregationRepository) Add(ctx context.Context, key string, exchange
 	data.markBinary()
 	jsonData, err := json.Marshal(data)
 	if err != nil {
-		return fmt.Errorf("failed to marshal exchange data: %w", err)
+		return nil, fmt.Errorf("failed to marshal exchange data: %w", err)
+	}
+	return jsonData, nil
+}
+
+// UnmarshalExchangeData reconstructs an Exchange serialized by MarshalExchangeData,
+// restoring []byte values and exact large integers that plain JSON decoding loses.
+func UnmarshalExchangeData(ctx context.Context, raw []byte) (*Exchange, error) {
+	data, err := decodeExchangeData(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unmarshal exchange data: %w", err)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	exchange := NewExchange(ctx)
+	exchange.GetIn().SetBody(data.Body)
+	exchange.GetIn().SetHeaders(data.Headers)
+	exchange.SetProperties(data.Properties)
+	exchange.Created = data.Created
+	exchange.Modified = data.Modified
+	return exchange, nil
+}
+
+// Add adds or updates an exchange in the repository.
+func (r *SQLAggregationRepository) Add(ctx context.Context, key string, exchange *Exchange) error {
+	if r.initErr != nil {
+		return r.initErr
+	}
+	jsonData, err := MarshalExchangeData(exchange)
+	if err != nil {
+		return err
 	}
 
 	var query string
@@ -224,20 +257,7 @@ func (r *SQLAggregationRepository) Get(ctx context.Context, key string) (*Exchan
 		return nil, fmt.Errorf("failed to fetch exchange data: %w", err)
 	}
 
-	data, err := decodeExchangeData([]byte(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal exchange data: %w", err)
-	}
-
-	// Reconstruct the exchange
-	exchange := NewExchange(ctx)
-	exchange.GetIn().SetBody(data.Body)
-	exchange.GetIn().SetHeaders(data.Headers)
-	exchange.SetProperties(data.Properties)
-	exchange.Created = data.Created
-	exchange.Modified = data.Modified
-
-	return exchange, nil
+	return UnmarshalExchangeData(ctx, []byte(jsonData))
 }
 
 // Remove removes an exchange from the repository.

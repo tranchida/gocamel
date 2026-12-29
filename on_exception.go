@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,16 @@ var errorInterfaceType = reflect.TypeFor[error]()
 //	OnException(gocamel.ErrorType[net.Error]())  // interface targets work too
 func ErrorType[T error]() any {
 	return new(T)
+}
+
+type errorPatternTarget struct {
+	pattern string
+}
+
+// ErrorPattern returns an OnException target that matches any error whose
+// message contains pattern. An empty pattern or "*" matches every error.
+func ErrorPattern(pattern string) any {
+	return errorPatternTarget{pattern: pattern}
 }
 
 // onExceptionClause is the runtime form of one OnException block. It is built
@@ -59,6 +70,14 @@ func newOnExceptionClause() *onExceptionClause {
 func newOnExceptionMatcher(target any) (func(error) bool, error) {
 	if target == nil {
 		return nil, errors.New("target is nil")
+	}
+	if pat, ok := target.(errorPatternTarget); ok {
+		if pat.pattern == "" || pat.pattern == "*" {
+			return func(err error) bool { return err != nil }, nil
+		}
+		return func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), pat.pattern)
+		}, nil
 	}
 	v := reflect.ValueOf(target)
 	if v.Kind() == reflect.Pointer {

@@ -660,6 +660,7 @@ func TestLoad_SizeLimitAndNilArguments(t *testing.T) {
 
 func TestSupportedSteps(t *testing.T) {
 	steps := SupportedSteps()
+	assert.Contains(t, steps, "aggregate")
 	assert.Contains(t, steps, "choice")
 	assert.Contains(t, steps, "to")
 	assert.IsIncreasing(t, steps)

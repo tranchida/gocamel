@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Core built-in aggregation strategies & helpers**: added `GroupedBodyAggregationStrategy` (`NewGroupedBodyAggregationStrategy`), `GroupedMessageAggregationStrategy` (`NewGroupedMessageAggregationStrategy`), `UseLatestAggregationStrategy` (`NewUseLatestAggregationStrategy`), `UseOriginalAggregationStrategy` (`NewUseOriginalAggregationStrategy`), and `StringConcatAggregationStrategy` (`NewStringConcatAggregationStrategy`); exported `ErrorPattern(pattern)` for substring/wildcard matching in `OnException`; exported lossless `MarshalExchangeData` and `UnmarshalExchangeData` helpers shared across persistent repositories.
+- **YAML DSL full EIP coverage (`dsl/yaml`)**: added `aggregate` (with built-in strategy names `groupedBody`, `groupedMessage`, `useLatest`, `useOriginal`, `stringConcat`, custom bean override, `completionSize`, `completionTimeout`, `completionPredicate`, `aggregationRepository`, and optional nested `steps`), `circuitBreaker` (with `onFallback`), `claimCheck` (shared default in-memory repository), `loadBalance` (`roundRobin`, `random`, `custom`), `resequence`, `saga` (`actions` with `compensation`), route-level `onException`, `split` by `xpath`, and `rss` data format in `marshal`/`unmarshal`, all projected cleanly in `ParseGraph` / `RouteSpec.FlowGraph()`.
+- **NATS JetStream KV aggregation repository (`components/nats`)**: added `NATSKVAggregationRepository` (`NewNATSKVAggregationRepository`, `NewNATSKVAggregationRepositoryFromJetStream`) implementing `gocamel.AggregationRepository` and `gocamel.ListableAggregationRepository` with reversible base64url key encoding, prefix isolation, lossless binary/header/property serialization, and automatic completion-timeout recovery across restarts/failover.
+
 ## [v1.3.0] - 2026-12-28
 
 Feature release adding NATS JetStream support (durable Pull consumers, explicit/automatic acknowledgements, deduplication and DLQ), YAML DSL placeholders, secret resolution, dry-run validation and route graph export, core global interceptors and route lifecycle state events, and migrating `components/smb` to the maintained `cloudsoda/go-smb2` fork. No breaking change. Every component, DSL and observability module at v1.3.0 requires core v1.3.0.
