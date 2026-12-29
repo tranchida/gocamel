@@ -1,0 +1,89 @@
+---
+import Default from '@astrojs/starlight/components/Head.astro';
+---
+
+<Default><slot /></Default>
+
+<script>
+  async function renderMermaidDiagrams() {
+    const containers = document.querySelectorAll<HTMLElement>('.gc-mermaid[data-mermaid]');
+    if (!containers.length) return;
+
+    const { default: mermaid } = await import('mermaid');
+    const isDark = document.documentElement.dataset.theme === 'dark';
+
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      themeVariables: isDark
+        ? {
+            darkMode: true,
+            background: '#131b26',
+            mainBkg: '#162231',
+            primaryColor: '#162231',
+            primaryBorderColor: '#22d3ee',
+            primaryTextColor: '#f1f5f9',
+            secondaryColor: '#1c2a3a',
+            tertiaryColor: '#0f172a',
+            clusterBkg: '#0f1620',
+            clusterBorder: '#2d3e54',
+            edgeLabelBackground: '#131b26',
+            lineColor: '#64748b',
+            textColor: '#e2e8f0',
+            fontFamily: '"IBM Plex Sans", sans-serif',
+          }
+        : {
+            darkMode: false,
+            background: '#ffffff',
+            mainBkg: '#ecfeff',
+            primaryColor: '#ecfeff',
+            primaryBorderColor: '#007c8a',
+            primaryTextColor: '#0f172a',
+            secondaryColor: '#f1f5f9',
+            tertiaryColor: '#f8fafc',
+            clusterBkg: '#f8fafc',
+            clusterBorder: '#cbd5e1',
+            edgeLabelBackground: '#ffffff',
+            lineColor: '#475569',
+            textColor: '#0f172a',
+            fontFamily: '"IBM Plex Sans", sans-serif',
+          },
+    });
+
+    let i = 0;
+    for (const el of containers) {
+      const code = el.getAttribute('data-mermaid');
+      if (!code) continue;
+      try {
+        const id = `gc-mmd-${Date.now()}-${i++}`;
+        const { svg } = await mermaid.render(id, code);
+        el.innerHTML = svg;
+      } catch (err) {
+        console.error('Mermaid render error:', err);
+      }
+    }
+  }
+
+  function bootMermaid() {
+    renderMermaidDiagrams();
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.attributeName === 'data-theme') {
+          renderMermaidDiagrams();
+          break;
+        }
+      }
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootMermaid, { once: true });
+  } else {
+    bootMermaid();
+  }
+</script>

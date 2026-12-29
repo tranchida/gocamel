@@ -38,7 +38,7 @@ Implement the 4-pillar contract, modeled on `components/redis/redis_component.go
 
 - Document the new component in both languages:
   - `README.md` and `README.fr.md`
-  - `hugo-site/content/en/` and `hugo-site/content/fr/`
+  - `site/src/content/docs/en/` and `site/src/content/docs/fr/`
 - Add an entry to `CHANGELOG.md` under the unreleased section.
 
 ## 6. Verification & Commit

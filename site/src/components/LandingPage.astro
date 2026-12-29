@@ -1,0 +1,961 @@
+---
+interface Props {
+  lang: 'en' | 'fr';
+}
+
+const { lang } = Astro.props;
+const prefix = lang === 'fr' ? '/fr' : '/en';
+
+const copy = lang === 'fr'
+  ? {
+      releasePill: 'v1.4.0 — NATS JetStream, EIPs YAML, Go 1.27+',
+      headline: "Des routes d'intégration d'entreprise, en pur Go.",
+      lead: "Connectez HTTP, Kafka, NATS, SQL, fichiers et fournisseurs LLM avec un DSL Go fluide ou en YAML déclaratif. Zéro dépendance tierce dans le cœur.",
+      ctaPrimary: 'Démarrer rapidement',
+      ctaSecondary: 'Explorer les composants',
+      copyLabel: 'Copier',
+      copiedLabel: 'Copié',
+      tabGo: 'route.go',
+      tabYaml: 'route.yaml',
+      topologyLabel: 'Flux exécuté par cette route',
+      pillarsHeading: 'Conçu pour la production en Go',
+      pillarsLead: "L'expressivité d'Apache Camel, sans JVM ni magie cachée : un seul binaire, des goroutines maîtrisées et des modules isolés.",
+      pillars: [
+        {
+          title: 'Cœur sans dépendances tierces',
+          body: 'Le module racine repose uniquement sur la bibliothèque standard Go. Chaque connecteur externe vit dans son propre go.mod isolé.',
+          link: `${prefix}/architecture/`,
+          linkText: "Voir l'architecture",
+        },
+        {
+          title: 'Patterns EIP complets & concurrence sûre',
+          body: 'Choice, Split, Aggregate, Multicast, Circuit Breaker, Saga, Claim Check, Resequencer et WireTap avec isolation des panics et clonage des échanges.',
+          link: `${prefix}/eip/`,
+          linkText: 'Parcourir les EIP',
+        },
+        {
+          title: 'Sécurité intégrée par défaut',
+          body: 'Protection contre le path traversal, requêtes SQL paramétrées, corps HTTP bornés, masquage et opt-in explicite pour les surcharges par en-tête.',
+          link: `${prefix}/features/#sécurité`,
+          linkText: 'Modèle de sécurité',
+        },
+        {
+          title: 'Observabilité & cycle de vie',
+          body: 'Intercepteurs OpenTelemetry et Prometheus, événements de cycle de vie des routes, validation à blanc et export de graphe YAML.',
+          link: `${prefix}/yaml-dsl/`,
+          linkText: 'Découvrir le DSL YAML',
+        },
+      ],
+      ecoHeading: 'Plus de 25 composants prêts à relier',
+      ecoLead: 'Importez uniquement les modules dont votre service a besoin. Le cœur stdlib est inclus sans dépendance supplémentaire.',
+      ecoAll: 'Référence complète des composants',
+      categories: [
+        {
+          name: 'Cœur (stdlib)',
+          items: ['http', 'timer', 'direct', 'seda', 'chan', 'sql', 'sql-stored', 'net', 'exec', 'template', 'validator', 'mock'],
+        },
+        {
+          name: 'Messagerie & Streaming',
+          items: ['kafka', 'nats (JetStream)', 'stomp', 'redis'],
+        },
+        {
+          name: 'Fichiers & Transfert',
+          items: ['file', 'ftp', 'sftp', 'smb'],
+        },
+        {
+          name: 'IA & Modèles LLM',
+          items: ['openai', 'anthropic', 'ollama', 'jev'],
+        },
+        {
+          name: 'Données, RPC & Messagerie',
+          items: ['mongodb', 'grpc', 'mail', 'cron', 'telegram', 'webex'],
+        },
+      ],
+      nextHeading: 'Poursuivre dans la documentation',
+      nextLinks: [
+        {
+          title: 'Concepts fondamentaux',
+          desc: 'CamelContext, Exchange, Message, Processor et cycle de vie.',
+          href: `${prefix}/concepts/`,
+        },
+        {
+          title: 'Langage Simple',
+          desc: 'Expressions dynamiques ${body}, ${header.*} et fonctions intégrées.',
+          href: `${prefix}/simple-language/`,
+        },
+        {
+          title: 'Notes de version v1.4.0',
+          desc: 'Nouveautés EIP YAML, stratégies d’agrégation et dépôt NATS KV.',
+          href: `${prefix}/releases/v1.4.0/`,
+        },
+      ],
+    }
+  : {
+      releasePill: 'v1.4.0 — NATS JetStream, YAML EIPs, Go 1.27+',
+      headline: 'Enterprise integration routes, written in pure Go.',
+      lead: 'Connect HTTP, Kafka, NATS, SQL, files, and LLM providers with a fluent Go DSL or declarative YAML. Zero third-party dependencies in the core engine.',
+      ctaPrimary: 'Quick Start',
+      ctaSecondary: 'Browse Components',
+      copyLabel: 'Copy',
+      copiedLabel: 'Copied',
+      tabGo: 'route.go',
+      tabYaml: 'route.yaml',
+      topologyLabel: 'Pipeline topology for this route',
+      pillarsHeading: 'Engineered for production Go services',
+      pillarsLead: 'The expressiveness of Apache Camel without a JVM or hidden magic: a single binary, disciplined goroutines, and isolated component modules.',
+      pillars: [
+        {
+          title: 'Zero-dependency core',
+          body: 'The root module relies strictly on the Go standard library. Every optional connector lives in its own isolated go.mod.',
+          link: `${prefix}/architecture/`,
+          linkText: 'Read architecture',
+        },
+        {
+          title: 'Full EIP suite & safe concurrency',
+          body: 'Choice, Split, Aggregate, Multicast, Circuit Breaker, Saga, Claim Check, Resequencer, and WireTap with panic containment and exchange cloning.',
+          link: `${prefix}/eip/`,
+          linkText: 'Explore EIPs',
+        },
+        {
+          title: 'Hardened by default',
+          body: 'Built-in path traversal guards, parameterized SQL bindings, bounded HTTP buffers, and explicit opt-in for dynamic header overrides.',
+          link: `${prefix}/features/#security`,
+          linkText: 'Security model',
+        },
+        {
+          title: 'Observability & route lifecycle',
+          body: 'OpenTelemetry tracing and Prometheus metrics interceptors, lifecycle state events, dry-run validation, and YAML graph export.',
+          link: `${prefix}/yaml-dsl/`,
+          linkText: 'Explore YAML DSL',
+        },
+      ],
+      ecoHeading: '25+ modular components, one uniform URI model',
+      ecoLead: 'Pull in only the connectors your service needs. Core stdlib components work out of the box with zero extra dependencies.',
+      ecoAll: 'Open full components reference',
+      categories: [
+        {
+          name: 'Core (stdlib)',
+          items: ['http', 'timer', 'direct', 'seda', 'chan', 'sql', 'sql-stored', 'net', 'exec', 'template', 'validator', 'mock'],
+        },
+        {
+          name: 'Messaging & Streaming',
+          items: ['kafka', 'nats (JetStream)', 'stomp', 'redis'],
+        },
+        {
+          name: 'Files & Transfer',
+          items: ['file', 'ftp', 'sftp', 'smb'],
+        },
+        {
+          name: 'AI & LLMs',
+          items: ['openai', 'anthropic', 'ollama', 'jev'],
+        },
+        {
+          name: 'Data, RPC & Collaboration',
+          items: ['mongodb', 'grpc', 'mail', 'cron', 'telegram', 'webex'],
+        },
+      ],
+      nextHeading: 'Continue in the documentation',
+      nextLinks: [
+        {
+          title: 'Core Concepts',
+          desc: 'CamelContext, Exchange, Message, Processor, and lifecycle.',
+          href: `${prefix}/concepts/`,
+        },
+        {
+          title: 'Simple Language',
+          desc: 'Dynamic ${body}, ${header.*} expressions and built-in functions.',
+          href: `${prefix}/simple-language/`,
+        },
+        {
+          title: 'v1.4.0 Release Notes',
+          desc: 'YAML EIP coverage, built-in aggregation strategies, and NATS KV.',
+          href: `${prefix}/releases/v1.4.0/`,
+        },
+      ],
+    };
+---
+
+<div class="gc-home not-content">
+  <!-- HERO -->
+  <section class="gc-hero">
+    <div class="gc-hero-inner">
+      <div class="gc-hero-copy">
+        <a href={`${prefix}/releases/v1.4.0/`} class="gc-release-chip">
+          <span class="gc-release-dot" aria-hidden="true"></span>
+          <span>{copy.releasePill}</span>
+        </a>
+
+        <h1 class="gc-hero-title">{copy.headline}</h1>
+        <p class="gc-hero-lead">{copy.lead}</p>
+
+        <div class="gc-install-bar" data-copy-text="go get github.com/tranchida/gocamel">
+          <span class="gc-install-prompt" aria-hidden="true">$</span>
+          <code class="gc-install-cmd">go get github.com/tranchida/gocamel</code>
+          <button
+            type="button"
+            class="gc-copy-btn"
+            data-label={copy.copyLabel}
+            data-copied={copy.copiedLabel}
+            aria-label={copy.copyLabel}
+          >
+            {copy.copyLabel}
+          </button>
+        </div>
+
+        <div class="gc-hero-actions">
+          <a href={`${prefix}/quickstart/`} class="gc-btn gc-btn-primary">{copy.ctaPrimary}</a>
+          <a href={`${prefix}/components/`} class="gc-btn gc-btn-secondary">{copy.ctaSecondary}</a>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE ROUTE WORKBENCH -->
+      <div class="gc-workbench">
+        <div class="gc-wb-header">
+          <div class="gc-wb-tabs" role="tablist" aria-label="DSL examples">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              class="gc-wb-tab is-active"
+              data-wb-tab="go"
+            >
+              {copy.tabGo}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="gc-wb-tab"
+              data-wb-tab="yaml"
+            >
+              {copy.tabYaml}
+            </button>
+          </div>
+          <span class="gc-wb-meta">Go 1.27 · Fluent / YAML</span>
+        </div>
+
+        <div class="gc-wb-body">
+          <pre class="gc-wb-code is-active" data-wb-panel="go"><code><span class="tok-kw">route</span>, err := ctx.<span class="tok-fn">CreateRouteBuilder</span>().
+  <span class="tok-fn">ErrorHandler</span>(gocamel.<span class="tok-fn">DeadLetterChannel</span>(<span class="tok-str">"nats://orders.dlq"</span>)).
+  <span class="tok-fn">From</span>(<span class="tok-str">"http://:8080/orders"</span>).
+  <span class="tok-fn">Unmarshal</span>(gocamel.<span class="tok-fn">JSON</span>()).
+  <span class="tok-fn">Choice</span>().
+    <span class="tok-fn">WhenSimple</span>(<span class="tok-str">"$&#123;header.X-Region&#125; == 'eu'"</span>).
+      <span class="tok-fn">Split</span>(gocamel.<span class="tok-fn">SplitBody</span>()).
+        <span class="tok-fn">To</span>(<span class="tok-str">"nats://orders.eu?jetstream=true"</span>).
+      <span class="tok-fn">End</span>().
+    <span class="tok-fn">Otherwise</span>().
+      <span class="tok-fn">To</span>(<span class="tok-str">"kafka://orders-global?brokers=broker:9092"</span>).
+  <span class="tok-fn">End</span>().
+  <span class="tok-fn">Build</span>()</code></pre>
+
+          <pre class="gc-wb-code" data-wb-panel="yaml"><code><span class="tok-key">- route</span>:
+    <span class="tok-key">id</span>: <span class="tok-str">orders-router</span>
+    <span class="tok-key">onException</span>:
+      - <span class="tok-key">handled</span>: <span class="tok-kw">true</span>
+        <span class="tok-key">steps</span>:
+          - <span class="tok-key">to</span>: <span class="tok-str">"nats://orders.dlq"</span>
+    <span class="tok-key">from</span>:
+      <span class="tok-key">uri</span>: <span class="tok-str">"http://:8080/orders"</span>
+      <span class="tok-key">steps</span>:
+        - <span class="tok-key">unmarshal</span>: &#123; <span class="tok-key">json</span>: &#123;&#125; &#125;
+        - <span class="tok-key">choice</span>:
+            <span class="tok-key">when</span>:
+              - <span class="tok-key">simple</span>: <span class="tok-str">"$&#123;header.X-Region&#125; == 'eu'"</span>
+                <span class="tok-key">steps</span>:
+                  - <span class="tok-key">split</span>:
+                      <span class="tok-key">simple</span>: <span class="tok-str">"$&#123;body&#125;"</span>
+                      <span class="tok-key">steps</span>:
+                        - <span class="tok-key">to</span>: <span class="tok-str">"nats://orders.eu?jetstream=true"</span>
+            <span class="tok-key">otherwise</span>:
+              <span class="tok-key">steps</span>:
+                - <span class="tok-key">to</span>: <span class="tok-str">"kafka://orders-global?brokers=broker:9092"</span></code></pre>
+        </div>
+
+        <!-- LIVE PIPELINE SCHEMATIC -->
+        <div class="gc-topology">
+          <div class="gc-topology-caption">{copy.topologyLabel}</div>
+          <svg viewBox="0 0 540 116" class="gc-topology-svg" role="img" aria-label="HTTP to Choice to Split to NATS JetStream or Kafka">
+            <!-- Primary upper route curve -->
+            <path
+              id="gc-route-primary"
+              d="M 52 58 L 160 58 C 192 58, 198 30, 232 30 L 352 30 L 456 30"
+              class="gc-wire gc-wire-active"
+              fill="none"
+            />
+            <!-- Secondary lower route curve -->
+            <path
+              d="M 160 58 C 192 58, 198 86, 232 86 L 456 86"
+              class="gc-wire gc-wire-secondary"
+              fill="none"
+            />
+
+            <!-- Animated message pulse along active route -->
+            <circle r="4" class="gc-pulse">
+              <animateMotion dur="3.6s" repeatCount="indefinite" path="M 52 58 L 160 58 C 192 58, 198 30, 232 30 L 352 30 L 456 30" />
+            </circle>
+
+            <!-- Node 1: HTTP -->
+            <g transform="translate(8, 42)">
+              <rect width="88" height="32" rx="6" class="gc-node" />
+              <circle cx="0" cy="16" r="4" class="gc-port gc-port-in" />
+              <text x="46" y="20" text-anchor="middle" class="gc-node-txt">HTTP :8080</text>
+            </g>
+
+            <!-- Node 2: Choice -->
+            <g transform="translate(122, 42)">
+              <rect width="74" height="32" rx="6" class="gc-node gc-node-eip" />
+              <text x="37" y="20" text-anchor="middle" class="gc-node-txt">Choice</text>
+            </g>
+
+            <!-- Node 3: Split -->
+            <g transform="translate(238, 14)">
+              <rect width="74" height="32" rx="6" class="gc-node gc-node-eip" />
+              <text x="37" y="20" text-anchor="middle" class="gc-node-txt">Split</text>
+            </g>
+
+            <!-- Node 4: NATS JetStream -->
+            <g transform="translate(364, 14)">
+              <rect width="160" height="32" rx="6" class="gc-node gc-node-sink" />
+              <circle cx="160" cy="16" r="4" class="gc-port gc-port-out" />
+              <text x="80" y="20" text-anchor="middle" class="gc-node-txt">nats://orders.eu</text>
+            </g>
+
+            <!-- Node 5: Kafka fallback -->
+            <g transform="translate(364, 70)">
+              <rect width="160" height="32" rx="6" class="gc-node" />
+              <circle cx="160" cy="16" r="4" class="gc-port gc-port-alt" />
+              <text x="80" y="20" text-anchor="middle" class="gc-node-txt">kafka://orders-global</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARCHITECTURAL PILLARS -->
+  <section class="gc-section">
+    <div class="gc-section-inner">
+      <div class="gc-section-head">
+        <h2>{copy.pillarsHeading}</h2>
+        <p>{copy.pillarsLead}</p>
+      </div>
+
+      <div class="gc-pillars-grid">
+        {copy.pillars.map((item) => (
+          <article class="gc-pillar">
+            <h3>{item.title}</h3>
+            <p>{item.body}</p>
+            <a href={item.link} class="gc-inline-link">{item.linkText}</a>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- COMPONENT ECOSYSTEM MATRIX -->
+  <section class="gc-section gc-section-tinted">
+    <div class="gc-section-inner">
+      <div class="gc-section-head gc-section-head-split">
+        <div>
+          <h2>{copy.ecoHeading}</h2>
+          <p>{copy.ecoLead}</p>
+        </div>
+        <a href={`${prefix}/components/`} class="gc-btn gc-btn-secondary">{copy.ecoAll}</a>
+      </div>
+
+      <div class="gc-matrix">
+        {copy.categories.map((cat) => (
+          <div class="gc-matrix-row">
+            <div class="gc-matrix-label">{cat.name}</div>
+            <div class="gc-matrix-chips">
+              {cat.items.map((comp) => (
+                <a href={`${prefix}/components/`} class="gc-chip">{comp}</a>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- CONTINUE READING -->
+  <section class="gc-section">
+    <div class="gc-section-inner">
+      <h2 class="gc-next-title">{copy.nextHeading}</h2>
+      <div class="gc-next-grid">
+        {copy.nextLinks.map((item) => (
+          <a href={item.href} class="gc-next-item">
+            <span class="gc-next-item-title">{item.title}</span>
+            <span class="gc-next-item-desc">{item.desc}</span>
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+  // Copy go get command
+  document.querySelectorAll<HTMLButtonElement>('.gc-copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const parent = btn.closest<HTMLElement>('.gc-install-bar');
+      const text = parent?.dataset.copyText;
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.dataset.label || 'Copy';
+        btn.textContent = btn.dataset.copied || 'Copied';
+        btn.classList.add('is-copied');
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('is-copied');
+        }, 1600);
+      } catch {
+        // Ignore clipboard errors in restricted contexts
+      }
+    });
+  });
+
+  // Switch Go / YAML DSL tabs
+  document.querySelectorAll<HTMLElement>('.gc-workbench').forEach((wb) => {
+    const tabs = wb.querySelectorAll<HTMLButtonElement>('[data-wb-tab]');
+    const panels = wb.querySelectorAll<HTMLElement>('[data-wb-panel]');
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.wbTab;
+        tabs.forEach((t) => {
+          const active = t.dataset.wbTab === target;
+          t.classList.toggle('is-active', active);
+          t.setAttribute('aria-selected', String(active));
+        });
+        panels.forEach((p) => {
+          p.classList.toggle('is-active', p.dataset.wbPanel === target);
+        });
+      });
+    });
+  });
+</script>
+
+<style>
+  .gc-home {
+    color: var(--gc-ink);
+  }
+
+  /* HERO */
+  .gc-hero {
+    position: relative;
+    padding: 4rem 1.5rem 4.25rem;
+    border-bottom: 1px solid var(--gc-border);
+    background-image: radial-gradient(var(--gc-grid-dot) 1.2px, transparent 1.2px);
+    background-size: 24px 24px;
+  }
+
+  .gc-hero-inner {
+    max-width: 78rem;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+    gap: 3rem;
+    align-items: center;
+  }
+
+  .gc-release-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.75rem;
+    border-radius: 999px;
+    border: 1px solid var(--gc-accent-border);
+    background: var(--gc-accent-soft);
+    color: var(--gc-accent-text);
+    text-decoration: none;
+    font-family: var(--sl-font-mono);
+    font-size: 0.78rem;
+    font-weight: 500;
+    margin-bottom: 1.4rem;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .gc-release-chip:hover {
+    border-color: var(--gc-accent);
+    background: var(--gc-accent-soft-hover);
+  }
+
+  .gc-release-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--gc-amber);
+    flex-shrink: 0;
+  }
+
+  .gc-hero-title {
+    font-family: var(--gc-font-display);
+    font-size: clamp(2.15rem, 3.6vw, 3.25rem);
+    font-weight: 800;
+    line-height: 1.08;
+    letter-spacing: -0.032em;
+    color: var(--gc-ink);
+    margin: 0 0 1.2rem;
+    max-width: 17ch;
+  }
+
+  .gc-hero-lead {
+    font-size: 1.08rem;
+    line-height: 1.65;
+    color: var(--gc-ink-muted);
+    margin: 0 0 1.75rem;
+    max-width: 52ch;
+  }
+
+  .gc-install-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    max-width: 100%;
+    padding: 0.5rem 0.55rem 0.5rem 0.9rem;
+    border-radius: 0.5rem;
+    background: var(--gc-surface);
+    border: 1px solid var(--gc-border-strong);
+    margin-bottom: 1.5rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.84rem;
+  }
+
+  .gc-install-prompt {
+    color: var(--gc-accent);
+    user-select: none;
+  }
+
+  .gc-install-cmd {
+    color: var(--gc-ink);
+    background: transparent;
+    padding: 0;
+    border: none;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .gc-copy-btn {
+    padding: 0.3rem 0.65rem;
+    border-radius: 0.35rem;
+    border: 1px solid var(--gc-border);
+    background: var(--gc-surface-subtle);
+    color: var(--gc-ink-muted);
+    font-family: var(--sl-font);
+    font-size: 0.78rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 140ms ease, border-color 140ms ease;
+  }
+
+  .gc-copy-btn:hover,
+  .gc-copy-btn.is-copied {
+    color: var(--gc-accent-text);
+    border-color: var(--gc-accent-border);
+  }
+
+  .gc-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  .gc-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.72rem 1.35rem;
+    border-radius: 0.45rem;
+    font-family: var(--gc-font-display);
+    font-weight: 600;
+    font-size: 0.94rem;
+    text-decoration: none;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .gc-btn-primary {
+    background: var(--gc-accent);
+    color: #08131a;
+    border: 1px solid transparent;
+  }
+
+  :root:not([data-theme='dark']) .gc-btn-primary {
+    color: #ffffff;
+  }
+
+  .gc-btn-primary:hover {
+    background: var(--gc-accent-hover);
+  }
+
+  .gc-btn-secondary {
+    background: var(--gc-surface);
+    color: var(--gc-ink);
+    border: 1px solid var(--gc-border-strong);
+  }
+
+  .gc-btn-secondary:hover {
+    border-color: var(--gc-accent);
+    color: var(--gc-accent-text);
+  }
+
+  /* WORKBENCH */
+  .gc-workbench {
+    border-radius: 0.75rem;
+    border: 1px solid var(--gc-border-strong);
+    background: #0d1520;
+    color: #e2e8f0;
+    overflow: hidden;
+    box-shadow: 0 18px 40px -24px rgba(2, 8, 23, 0.45);
+  }
+
+  .gc-wb-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.55rem 0.9rem;
+    background: #091019;
+    border-bottom: 1px solid #1c293a;
+  }
+
+  .gc-wb-tabs {
+    display: flex;
+    gap: 0.35rem;
+  }
+
+  .gc-wb-tab {
+    padding: 0.32rem 0.75rem;
+    border-radius: 0.35rem;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94a3b8;
+    font-family: var(--sl-font-mono);
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .gc-wb-tab:hover {
+    color: #f1f5f9;
+  }
+
+  .gc-wb-tab.is-active {
+    background: #142030;
+    border-color: #263951;
+    color: #67e8f9;
+  }
+
+  .gc-wb-meta {
+    font-family: var(--sl-font-mono);
+    font-size: 0.74rem;
+    color: #64748b;
+  }
+
+  .gc-wb-body {
+    padding: 1.05rem 1.2rem;
+    overflow-x: auto;
+  }
+
+  .gc-wb-code {
+    display: none;
+    margin: 0;
+    font-family: var(--sl-font-mono);
+    font-size: 0.81rem;
+    line-height: 1.62;
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: #dbeafe;
+  }
+
+  .gc-wb-code.is-active {
+    display: block;
+  }
+
+  .tok-kw { color: #7dd3fc; }
+  .tok-fn { color: #38bdf8; }
+  .tok-str { color: #fcd34d; }
+  .tok-key { color: #67e8f9; }
+
+  /* TOPOLOGY STRIP */
+  .gc-topology {
+    border-top: 1px solid #1c293a;
+    background: #0a111b;
+    padding: 0.85rem 1.15rem 0.95rem;
+  }
+
+  .gc-topology-caption {
+    font-size: 0.74rem;
+    color: #94a3b8;
+    margin-bottom: 0.45rem;
+  }
+
+  .gc-topology-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .gc-wire {
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+
+  .gc-wire-active {
+    stroke: #22d3ee;
+  }
+
+  .gc-wire-secondary {
+    stroke: #334155;
+    stroke-dasharray: 4 4;
+  }
+
+  .gc-pulse {
+    fill: #f59e0b;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .gc-pulse {
+      display: none;
+    }
+  }
+
+  .gc-node {
+    fill: #131f2e;
+    stroke: #293b52;
+    stroke-width: 1.2;
+  }
+
+  .gc-node-eip {
+    fill: #0f2533;
+    stroke: #0e7490;
+  }
+
+  .gc-node-sink {
+    fill: #172130;
+    stroke: #22d3ee;
+  }
+
+  .gc-port-in { fill: #f8fafc; }
+  .gc-port-out { fill: #f59e0b; }
+  .gc-port-alt { fill: #64748b; }
+
+  .gc-node-txt {
+    fill: #e2e8f0;
+    font-family: var(--sl-font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  /* SECTIONS */
+  .gc-section {
+    padding: 4.25rem 1.5rem;
+    border-bottom: 1px solid var(--gc-border);
+  }
+
+  .gc-section-tinted {
+    background: var(--gc-surface-subtle);
+  }
+
+  .gc-section-inner {
+    max-width: 78rem;
+    margin: 0 auto;
+  }
+
+  .gc-section-head {
+    max-width: 44rem;
+    margin-bottom: 2.5rem;
+  }
+
+  .gc-section-head-split {
+    max-width: 100%;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+  }
+
+  .gc-section-head h2,
+  .gc-next-title {
+    font-family: var(--gc-font-display);
+    font-size: clamp(1.55rem, 2.3vw, 2.05rem);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    margin: 0 0 0.65rem;
+    color: var(--gc-ink);
+  }
+
+  .gc-section-head p {
+    margin: 0;
+    color: var(--gc-ink-muted);
+    font-size: 1rem;
+    line-height: 1.65;
+    max-width: 58ch;
+  }
+
+  /* PILLARS HAIRLINE GRID */
+  .gc-pillars-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-top: 1px solid var(--gc-border);
+    border-left: 1px solid var(--gc-border);
+  }
+
+  .gc-pillar {
+    padding: 2rem 2rem 1.85rem;
+    border-right: 1px solid var(--gc-border);
+    border-bottom: 1px solid var(--gc-border);
+    background: var(--gc-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .gc-pillar h3 {
+    font-family: var(--gc-font-display);
+    font-size: 1.12rem;
+    font-weight: 700;
+    margin: 0;
+    color: var(--gc-ink);
+  }
+
+  .gc-pillar p {
+    margin: 0;
+    color: var(--gc-ink-muted);
+    font-size: 0.95rem;
+    line-height: 1.62;
+    max-width: 54ch;
+  }
+
+  .gc-inline-link {
+    margin-top: auto;
+    padding-top: 0.4rem;
+    font-family: var(--gc-font-display);
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--gc-accent-text);
+    text-decoration: none;
+    width: fit-content;
+  }
+
+  .gc-inline-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  /* COMPONENT MATRIX */
+  .gc-matrix {
+    border-top: 1px solid var(--gc-border-strong);
+  }
+
+  .gc-matrix-row {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr);
+    gap: 1.25rem;
+    padding: 1.15rem 0;
+    border-bottom: 1px solid var(--gc-border);
+    align-items: baseline;
+  }
+
+  .gc-matrix-label {
+    font-family: var(--gc-font-display);
+    font-weight: 600;
+    font-size: 0.92rem;
+    color: var(--gc-ink);
+  }
+
+  .gc-matrix-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .gc-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.28rem 0.68rem;
+    border-radius: 0.35rem;
+    background: var(--gc-surface);
+    border: 1px solid var(--gc-border);
+    color: var(--gc-ink);
+    font-family: var(--sl-font-mono);
+    font-size: 0.8rem;
+    text-decoration: none;
+    transition: border-color 140ms ease, color 140ms ease;
+  }
+
+  .gc-chip:hover {
+    border-color: var(--gc-accent);
+    color: var(--gc-accent-text);
+  }
+
+  /* CONTINUE READING */
+  .gc-next-title {
+    margin-bottom: 1.5rem;
+  }
+
+  .gc-next-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .gc-next-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 1.35rem 1.4rem;
+    border-radius: 0.55rem;
+    border: 1px solid var(--gc-border);
+    background: var(--gc-surface);
+    text-decoration: none;
+    transition: border-color 140ms ease;
+  }
+
+  .gc-next-item:hover {
+    border-color: var(--gc-accent);
+  }
+
+  .gc-next-item-title {
+    font-family: var(--gc-font-display);
+    font-weight: 700;
+    font-size: 1rem;
+    color: var(--gc-ink);
+  }
+
+  .gc-next-item:hover .gc-next-item-title {
+    color: var(--gc-accent-text);
+  }
+
+  .gc-next-item-desc {
+    font-size: 0.9rem;
+    line-height: 1.55;
+    color: var(--gc-ink-muted);
+  }
+
+  @media (max-width: 64rem) {
+    .gc-hero-inner {
+      grid-template-columns: 1fr;
+      gap: 2.25rem;
+    }
+
+    .gc-hero-title {
+      max-width: 24ch;
+    }
+
+    .gc-pillars-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .gc-matrix-row {
+      grid-template-columns: 1fr;
+      gap: 0.6rem;
+    }
+
+    .gc-next-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

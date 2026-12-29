@@ -1,0 +1,221 @@
+/* GoCamel Design System for Astro Starlight
+ * Palette: Deep Slate Ink (#0c1118) / Crisp Paper (#f8fafc)
+ * Primary Signal: GoCyan (#007c8a light / #22d3ee dark)
+ * Secondary Signal: Camel Ochre (#d97706 light / #f59e0b dark)
+ */
+
+:root {
+  --gc-font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --sl-font: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Light theme custom tokens */
+  --gc-accent: #007c8a;
+  --gc-accent-hover: #006672;
+  --gc-accent-text: #006c78;
+  --gc-accent-soft: rgba(0, 124, 138, 0.08);
+  --gc-accent-soft-hover: rgba(0, 124, 138, 0.14);
+  --gc-accent-border: rgba(0, 124, 138, 0.24);
+  --gc-amber: #b45309;
+  --gc-amber-soft: rgba(217, 119, 6, 0.1);
+  --gc-surface: #ffffff;
+  --gc-surface-subtle: #f1f5f9;
+  --gc-border: #e2e8f0;
+  --gc-border-strong: #cbd5e1;
+  --gc-ink: #0f172a;
+  --gc-ink-muted: #475569;
+  --gc-grid-dot: rgba(15, 23, 42, 0.07);
+
+  /* Starlight Light Palette Overrides */
+  --sl-color-accent-low: #ecfeff;
+  --sl-color-accent: #007c8a;
+  --sl-color-accent-high: #164e63;
+
+  --sl-color-white: #0f172a;
+  --sl-color-gray-1: #1e293b;
+  --sl-color-gray-2: #334155;
+  --sl-color-gray-3: #475569;
+  --sl-color-gray-4: #94a3b8;
+  --sl-color-gray-5: #e2e8f0;
+  --sl-color-gray-6: #f1f5f9;
+  --sl-color-gray-7: #f8fafc;
+  --sl-color-black: #ffffff;
+
+  --sl-color-bg: #f8fafc;
+  --sl-color-bg-nav: rgba(248, 250, 252, 0.88);
+  --sl-color-bg-sidebar: #f8fafc;
+  --sl-color-hairline-light: #e2e8f0;
+  --sl-color-hairline: #e2e8f0;
+  --sl-color-hairline-shade: #cbd5e1;
+
+  --sl-content-width: 50rem;
+}
+
+:root[data-theme='dark'] {
+  --gc-accent: #22d3ee;
+  --gc-accent-hover: #67e8f9;
+  --gc-accent-text: #67e8f9;
+  --gc-accent-soft: rgba(34, 211, 238, 0.1);
+  --gc-accent-soft-hover: rgba(34, 211, 238, 0.18);
+  --gc-accent-border: rgba(34, 211, 238, 0.25);
+  --gc-amber: #f59e0b;
+  --gc-amber-soft: rgba(245, 158, 11, 0.12);
+  --gc-surface: #131b26;
+  --gc-surface-subtle: #0f1620;
+  --gc-border: #1e2a3a;
+  --gc-border-strong: #2d3e54;
+  --gc-ink: #f1f5f9;
+  --gc-ink-muted: #94a3b8;
+  --gc-grid-dot: rgba(148, 163, 184, 0.08);
+
+  /* Starlight Dark Palette Overrides */
+  --sl-color-accent-low: #082f3a;
+  --sl-color-accent: #06b6d4;
+  --sl-color-accent-high: #a5f3fc;
+
+  --sl-color-white: #f8fafc;
+  --sl-color-gray-1: #e2e8f0;
+  --sl-color-gray-2: #cbd5e1;
+  --sl-color-gray-3: #94a3b8;
+  --sl-color-gray-4: #64748b;
+  --sl-color-gray-5: #243245;
+  --sl-color-gray-6: #131b26;
+  --sl-color-black: #0c1118;
+
+  --sl-color-bg: #0c1118;
+  --sl-color-bg-nav: rgba(12, 17, 24, 0.86);
+  --sl-color-bg-sidebar: #0c1118;
+  --sl-color-hairline-light: #1b2636;
+  --sl-color-hairline: #1b2636;
+  --sl-color-hairline-shade: #080c12;
+}
+
+/* Glass header with hairline border */
+header.header {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--sl-color-hairline-light);
+}
+
+/* Display typography for headings */
+h1,
+h2,
+h3,
+h4,
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3 {
+  font-family: var(--gc-font-display);
+  letter-spacing: -0.022em;
+}
+
+.sl-markdown-content h2 {
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--sl-color-hairline-light);
+  margin-top: 2.4rem;
+}
+
+.sl-markdown-content > h2:first-child,
+.gc-home h2 {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+/* Refined sidebar */
+.sidebar-content {
+  font-size: 0.9rem;
+}
+
+.sidebar-content summary .group-label .large {
+  font-family: var(--gc-font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--gc-ink-muted);
+}
+
+nav.sidebar a[aria-current='page'] {
+  background: var(--gc-accent-soft);
+  color: var(--gc-accent-text);
+  font-weight: 600;
+  border-left: 2px solid var(--gc-accent);
+  border-radius: 0 0.35rem 0.35rem 0;
+}
+
+/* Clean prose tables */
+.sl-markdown-content table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+
+.sl-markdown-content th {
+  font-family: var(--gc-font-display);
+  font-weight: 600;
+  background: var(--gc-surface-subtle);
+  border-bottom: 1px solid var(--gc-border-strong);
+}
+
+.sl-markdown-content td,
+.sl-markdown-content th {
+  border-color: var(--gc-border);
+}
+
+/* Inline code refinement */
+.sl-markdown-content :not(pre) > code {
+  border-radius: 0.3rem;
+  padding: 0.12rem 0.36rem;
+  font-size: 0.85em;
+  border: 1px solid var(--gc-border);
+  background: var(--gc-surface-subtle);
+}
+
+/* Asides / Callouts */
+.starlight-aside {
+  border-radius: 0.5rem;
+  border-inline-start-width: 3px;
+}
+
+/* Mermaid diagram container */
+.gc-mermaid {
+  margin: 1.5rem 0;
+  padding: 1.25rem;
+  background: var(--gc-surface);
+  border: 1px solid var(--gc-border);
+  border-radius: 0.6rem;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+}
+
+.gc-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.gc-mermaid-fallback {
+  font-family: var(--sl-font-mono);
+  font-size: 0.82rem;
+  color: var(--gc-ink-muted);
+  margin: 0;
+}
+
+/* Splash landing page full-bleed layout adjustments */
+[data-has-hero] .content-panel:first-of-type {
+  display: none;
+}
+
+.gc-landing-page .content-panel {
+  padding: 0;
+  border: none;
+}
+
+.gc-landing-page .sl-container {
+  max-width: 100%;
+  margin: 0;
+}
+
+.gc-landing-page .sl-markdown-content {
+  margin-top: 0;
+}

@@ -39,7 +39,7 @@ provides a powerful DSL for creating integration routes to connect different sys
 
 ## 📦 Installation
 
-Release **v1.4.0** adds NATS JetStream support (durable Pull consumers, explicit/automatic acknowledgements, deduplication and DLQ), YAML DSL placeholders, secret resolution, dry-run validation and graph export, core global interceptors and route lifecycle state events, and migrates `components/smb` to `cloudsoda/go-smb2`. See the [CHANGELOG](CHANGELOG.md) and the [v1.4.0 release notes](hugo-site/content/en/releases/v1.4.0.md). Releases up to v0.16.0 remain available under the old `gitlab.com/tranchida/gocamel` path.
+Release **v1.4.0** adds NATS JetStream support (durable Pull consumers, explicit/automatic acknowledgements, deduplication and DLQ), YAML DSL placeholders, secret resolution, dry-run validation and graph export, core global interceptors and route lifecycle state events, and migrates `components/smb` to `cloudsoda/go-smb2`. See the [CHANGELOG](CHANGELOG.md) and the [v1.4.0 release notes](site/src/content/docs/en/releases/v1.4.0.md). Releases up to v0.16.0 remain available under the old `gitlab.com/tranchida/gocamel` path.
 
 Go **1.27.0 or later** is required for the core, components and examples. The workspace and `.go-version` default to Go 1.27.0.
 
@@ -178,7 +178,7 @@ all-or-nothing. Pass `yamldsl.WithPropertyResolver` / `yamldsl.WithSecretResolve
 to resolve `{{prop:...}}` and `{{secret:...}}` placeholders without exposing secrets
 in logs, errors, or URIs, and call `yamldsl.ParseAndValidate` / `yamldsl.ParseGraph`
 for dry-run validation and read-only route graph export (`RouteSpec.FlowGraph()`).
-See the [YAML DSL page](hugo-site/content/en/yaml-dsl.md) for the full reference.
+See the [YAML DSL page](site/src/content/docs/en/yaml-dsl.md) for the full reference.
 
 ## 📝 Simple Language Examples
 
@@ -448,4 +448,4 @@ Route steps consume the preceding step’s output, including headers; removed he
 
 `PollEnrich` receives one message without draining or stopping its queue. It supports `seda`, `chan` and custom endpoints implementing `PollingEndpoint`; other endpoints return an error. Kafka and STOMP retry failed processing (exponential backoff, bounded by `maxRedeliveries`) and Kafka retries commits before fetching another record; a message sent to a `DeadLetterChannel` is committed instead of redelivered. After `maxRedeliveries` (default 10) a permanently failing message is logged and committed; use a `DeadLetterChannel` to keep it.
 
-See the [routing concepts](hugo-site/content/en/concepts.md), [EIP contracts](hugo-site/content/en/eip.md) and [component lifecycle notes](hugo-site/content/en/components.md) for details.
+See the [routing concepts](site/src/content/docs/en/concepts.md), [EIP contracts](site/src/content/docs/en/eip.md) and [component lifecycle notes](site/src/content/docs/en/components.md) for details.

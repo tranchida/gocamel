@@ -62,7 +62,7 @@ gocamel/
 │   ├── prometheus/                # Prometheus metrics interceptor
 │   └── otel/                      # OpenTelemetry tracing interceptor
 ├── examples/                      # Runnable integration examples
-└── hugo-site/                     # Bilingual documentation website (Hugo + Relearn theme)
+└── site/                          # Bilingual documentation website (Astro Starlight)
 ```
 
 ### ⚠️ Strict Dependency Rules
@@ -334,7 +334,7 @@ done
 
 # Linting (./lint.sh installs the pinned tools from .tools/lint and lints every module)
 staticcheck ./...
-gosec -exclude-dir=hugo-site ./...
+gosec -exclude-dir=site ./...
 ```
 
 ---
@@ -346,5 +346,5 @@ gosec -exclude-dir=hugo-site ./...
   - All user-facing documentation is maintained in both **English** and **French**.
   - When adding or changing documented behavior, update both:
     1. Root READMEs: `README.md` and `README.fr.md`.
-    2. Hugo site: `hugo-site/content/en/` and `hugo-site/content/fr/`.
+    2. Documentation site: `site/src/content/docs/en/` and `site/src/content/docs/fr/`.
 - **Code Intelligence**: The repository is indexed with **CodeGraph** (`.codegraph/`). Use `codegraph_explore` to inspect symbol definitions, call hierarchies, and blast radius before modifying core interfaces.

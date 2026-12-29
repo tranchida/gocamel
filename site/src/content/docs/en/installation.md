@@ -1,0 +1,57 @@
+---
+title: "Installation"
+---
+
+## Requirements
+
+- Go 1.27.0 or later
+- Module-aware Go project (go.mod)
+
+## Install
+
+```bash
+go get github.com/tranchida/gocamel@v1.4.0
+```
+
+Or add to `go.mod`:
+
+```go
+require github.com/tranchida/gocamel v1.4.0
+```
+
+To use optional components, install the individual modules:
+
+```bash
+go get github.com/tranchida/gocamel/components/kafka@v1.4.0
+go get github.com/tranchida/gocamel/components/grpc@v1.4.0
+go get github.com/tranchida/gocamel/components/redis@v1.4.0
+go get github.com/tranchida/gocamel/components/nats@v1.4.0
+```
+
+Then:
+
+```bash
+go mod tidy
+```
+
+## Verify
+
+```go
+package main
+
+import (
+    "fmt"
+    "github.com/tranchida/gocamel"
+)
+
+func main() {
+    ctx := gocamel.NewCamelContext()
+    fmt.Println("GoCamel context created successfully!")
+}
+```
+
+Run:
+
+```bash
+go run test.go
+```

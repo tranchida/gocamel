@@ -31,7 +31,7 @@ done
 if [ ${#modules[@]} -eq 0 ]; then
   while IFS= read -r mod; do
     modules+=("$(dirname "$mod")")
-  done < <(find . -name go.mod -not -path '*/.*' -not -path './hugo-site/*' | sort)
+  done < <(find . -name go.mod -not -path '*/.*' -not -path './site/*' | sort)
 fi
 
 # -race makes every test binary heavy: half the CPUs keeps the machine usable.

@@ -35,7 +35,7 @@ Review or write changes against the three core areas in [checklists.md](./refere
 2. **Security & Module Isolation** — `ValidatePath*` / `IsSafePath` for header- or URI-derived paths, SQL `?` parameter binding & `allowHeaderOverride=true` gate, `SanitizeInput`, HTTP header isolation & bounded bodies (32 MiB default), `exec` safety, and zero new third-party dependencies in root `go.mod` (only `github.com/stretchr/testify` and `modernc.org/sqlite`).
 3. **DSL, Errors & Tests** — `RouteBuilder` never panics (accumulates into `rb.errors`), `Validate()` checks, `%w` wrapping and `errors.Is` for sentinel errors (`ErrStopRouting`, `ErrProcessorPanic`, `ErrHTTPStatus`), `testify` (`require` for setup, `assert` for outcomes), `assert.Eventually` or timeout `select` instead of `time.Sleep`, and `t.Cleanup`.
 
-If user-facing behavior changes, ensure bilingual documentation stays in sync across `README.md`, `README.fr.md`, `hugo-site/content/en/`, and `hugo-site/content/fr/`.
+If user-facing behavior changes, ensure bilingual documentation stays in sync across `README.md`, `README.fr.md`, `site/src/content/docs/en/`, and `site/src/content/docs/fr/`.
 
 ### 3. Verify
 

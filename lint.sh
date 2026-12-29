@@ -34,7 +34,7 @@ fi
 
 has_errors=0
 
-for mod in $(find . -name go.mod -not -path '*/.*' -not -path './hugo-site/*' | sort); do
+for mod in $(find . -name go.mod -not -path '*/.*' -not -path './site/*' | sort); do
   dir=$(dirname "$mod")
   echo "== staticcheck $dir =="
   (cd "$dir" && staticcheck ./...) || has_errors=1
@@ -45,7 +45,7 @@ for mod in $(find . -name go.mod -not -path '*/.*' -not -path './hugo-site/*' | 
     gosec_opts+=(
       -exclude-dir=components
       -exclude-dir=examples
-      -exclude-dir=hugo-site
+      -exclude-dir=site
       -exclude-dir=observability
       -exclude-dir=.cache
       -exclude-dir=.claude

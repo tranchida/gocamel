@@ -2,7 +2,7 @@
 name: gocamel-release
 description: >-
   Prepare a GoCamel release: check preconditions, update CHANGELOG.md, bump
-  version references in bilingual READMEs and Hugo docs, bump module
+  version references in bilingual READMEs and Starlight docs, bump module
   dependencies across components/*, observability/*, and examples, and run the
   full workspace check. Use only when the user explicitly asks to prepare a
   release.
@@ -30,7 +30,8 @@ Prepare a release for the version requested by the user (e.g. `v1.3.0`). Model i
 3. **Bilingual Docs**
    - Search for the previous version string and update version references in:
      - `README.md` and `README.fr.md`
-     - `hugo-site/content/en/` and `hugo-site/content/fr/`
+     - `site/src/content/docs/en/` and `site/src/content/docs/fr/` (including `releases/index.md`)
+     - `site/src/components/SiteTitle.astro` and `site/src/components/LandingPage.astro`
 
 4. **Module Dependencies**
    - In every `components/*`, `observability/*`, and `examples` module, bump the `github.com/tranchida/gocamel` requirement to `<version>` in `go.mod`.

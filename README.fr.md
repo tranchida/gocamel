@@ -40,7 +40,7 @@ Go. Elle fournit un puissant DSL pour créer des routes d'intégration connectan
 
 ## 📦 Installation
 
-La version **v1.4.0** ajoute le support de NATS JetStream (consommateurs Pull durables, acquittements automatiques/manuels, déduplication et DLQ), les placeholders, secrets, validation à blanc et export de graphe dans le DSL YAML, les intercepteurs globaux et événements de cycle de vie dans le cœur, et migre `components/smb` vers `cloudsoda/go-smb2`. Voir le [CHANGELOG](CHANGELOG.md) et les [notes de version v1.4.0](hugo-site/content/fr/releases/v1.4.0.md). Les versions jusqu'à v0.16.0 restent disponibles sous l'ancien chemin `gitlab.com/tranchida/gocamel`.
+La version **v1.4.0** ajoute le support de NATS JetStream (consommateurs Pull durables, acquittements automatiques/manuels, déduplication et DLQ), les placeholders, secrets, validation à blanc et export de graphe dans le DSL YAML, les intercepteurs globaux et événements de cycle de vie dans le cœur, et migre `components/smb` vers `cloudsoda/go-smb2`. Voir le [CHANGELOG](CHANGELOG.md) et les [notes de version v1.4.0](site/src/content/docs/fr/releases/v1.4.0.md). Les versions jusqu'à v0.16.0 restent disponibles sous l'ancien chemin `gitlab.com/tranchida/gocamel`.
 
 Go **1.27.0 ou ultérieur** est requis pour le cœur, les composants et les exemples. Le workspace et `.go-version` utilisent Go 1.27.0 par défaut.
 
@@ -182,7 +182,7 @@ et `yamldsl.WithSecretResolver` pour résoudre les placeholders `{{prop:...}}` e
 `{{secret:...}}` sans exposer de secrets dans les logs, erreurs ou URIs, ainsi que
 `yamldsl.ParseAndValidate` / `yamldsl.ParseGraph` pour la validation à sec et l'export
 du graphe de routes (`RouteSpec.FlowGraph()`). Voir la
-[page DSL YAML](hugo-site/content/fr/yaml-dsl.md).
+[page DSL YAML](site/src/content/docs/fr/yaml-dsl.md).
 
 ## 📝 Exemples Simple Language
 
@@ -456,4 +456,4 @@ Chaque étape reçoit la sortie de la précédente, y compris les en-têtes ; le
 
 `PollEnrich` reçoit un seul message sans vider ni arrêter sa file. Il prend en charge `seda`, `chan` et les endpoints personnalisés implémentant `PollingEndpoint` ; les autres endpoints renvoient une erreur. Kafka et STOMP réessaient les traitements en échec (backoff exponentiel, borné par `maxRedeliveries`) et Kafka réessaie les commits avant de lire un autre message ; un message envoyé dans un `DeadLetterChannel` est commité au lieu d'être redélivré. Après `maxRedeliveries` (10 par défaut), un message en échec permanent est journalisé puis commité ; utilisez un `DeadLetterChannel` pour le conserver.
 
-Consultez les [concepts de routage](hugo-site/content/fr/concepts.md), les [contrats des EIP](hugo-site/content/fr/eip.md) et les [notes de cycle de vie des composants](hugo-site/content/fr/components.md).
+Consultez les [concepts de routage](site/src/content/docs/fr/concepts.md), les [contrats des EIP](site/src/content/docs/fr/eip.md) et les [notes de cycle de vie des composants](site/src/content/docs/fr/components.md).
