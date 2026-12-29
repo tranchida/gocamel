@@ -106,18 +106,24 @@ Durations are either milliseconds (`500`, as in Camel) or Go durations (`500ms`,
 | `stop` | `Stop` | `stop: {}` |
 | `filter` | `Filter` / Choice | see below |
 | `choice` | `Choice` | `when` list + optional `otherwise` |
-| `split` | `Split` | `tokenize`, `simple`, `parallelProcessing`, `maxConcurrency`, `aggregationStrategy`. `simple: "${body}"` alone gives one exchange per element of a list |
+| `split` | `Split` / `SplitXPath` | `tokenize`, `xpath`, `simple`, `parallelProcessing`, `maxConcurrency`, `aggregationStrategy`. `simple: "${body}"` alone gives one exchange per element of a list |
+| `aggregate` | `Aggregate` | `correlationExpression`, `completionSize`, `completionTimeout`, `completionPredicate`, `aggregationStrategy` (default: `groupedBody`), `aggregationRepository` (default: in-memory), optional `steps` |
+| `resequence` | `Resequence` | `simple`, `startSequence`, `timeout`, `capacity`, `steps` |
 | `loop` | `Loop` / `LoopSimple` | `loop: {constant: 3, steps: [...]}` |
 | `multicast` | `Multicast` | each step is a branch; `parallelProcessing`, `aggregationStrategy` |
+| `loadBalance` | `LoadBalance` | `roundRobin`, `random`, or `custom` / `strategy` + `steps` |
 | `pipeline` | `Pipeline` | groups steps, e.g. a multi-step multicast branch |
 | `doTry` | `DoTry` | `doCatch` (with `exception`) and `doFinally` |
+| `circuitBreaker` | `CircuitBreaker` | `failureThreshold`, `successThreshold`, `openTimeout`, `steps`, optional `onFallback.steps` |
+| `claimCheck` | `ClaimCheck` | `operation` (`Push`, `Pop`, `Get`, `Discard`), optional `key` and `repository` |
+| `saga` | `Saga` | `timeout`, `recoverIncomplete`, optional `repository`, `actions` (`action` + optional `compensation`) |
 | `recipientList` / `routingSlip` / `dynamicRouter` | same names | `routingSlip: {simple: "${header.slip}"}` |
 | `delay` | `Delay` / `DelayFunc` | `delay: 500` or `delay: {simple: "${header.wait}"}` |
 | `throttle` | `Throttle` | `throttle: {constant: 10, timePeriodMillis: 1000}` |
 | `sample` | `Sample` / `SampleEvery` | `sample: {samplePeriod: 1000}` or `{messageFrequency: 10}` |
 | `validate` | `Validate` | `validate: {simple: "${body != ''}"}` |
 | `idempotentConsumer` | `IdempotentConsumer` | `{simple: "${header.id}", idempotentRepository: repo}` |
-| `marshal` / `unmarshal` | `MarshalJson`, `UnmarshalCSV`, ... | `json`, `xml`, `csv`, `zip`, `tarGz` |
+| `marshal` / `unmarshal` | `MarshalJson`, `UnmarshalCSV`, ... | `json`, `xml`, `csv`, `zip`, `tarGz`, `rss` |
 
 `yamldsl.SupportedSteps()` returns the list at runtime.
 
@@ -171,15 +177,48 @@ A `doCatch` without `exception` catches every error.
         - log: "inventory call done"
 ```
 
+### Aggregate & built-in strategies
+
+`aggregate` correlates incoming exchanges in memory (or via a persistent `aggregationRepository` such as `NATSKVAggregationRepository` or `SQLAggregationRepository`) and supports built-in `aggregationStrategy` names (`groupedBody`, `groupedMessage`, `useLatest`, `useOriginal`, `stringConcat`) as well as custom registry beans (which take precedence):
+
+```yaml
+- route:
+    id: correlate-scans
+    onException:
+      - exception: [ "timeout" ]
+        maximumRedeliveries: 2
+        redeliveryDelay: 250ms
+        handled: true
+        steps:
+          - to: direct:errors
+    from:
+      uri: direct:scans
+      steps:
+        - aggregate:
+            correlationExpression:
+              simple: "${header.X-Scan-Key}"
+            completionSize: 2
+            completionTimeout: 5m
+            aggregationStrategy: groupedMessage
+            steps:
+              - marshal:
+                  json: {}
+              - to: direct:combined
+```
+
 ## Beans and Go-only objects
 
-Processors, aggregation strategies and idempotent repositories are Go values. Bind them in the context registry and
+Processors, custom strategies, and persistent repositories are Go values. Bind them in the context registry and
 reference them by name:
 
 | Key | Expected type | Resolved |
 |-----|---------------|----------|
 | `process.ref` | `gocamel.Processor` | at runtime (like `ProcessRef`) |
-| `aggregationStrategy` | `gocamel.AggregationStrategy` | at load time |
+| `aggregationStrategy` | `gocamel.AggregationStrategy` | at load time (built-ins: `groupedBody`, `groupedMessage`, `useLatest`, `useOriginal`, `stringConcat`) |
+| `aggregationRepository` | `gocamel.AggregationRepository` | at load time (default: in-memory) |
+| `claimCheck.repository` | `gocamel.ClaimCheckRepository` | at load time (default: shared in-memory) |
+| `loadBalance.custom` | `gocamel.LoadBalancerStrategy` | at load time (built-ins: `roundRobin`, `random`) |
+| `saga.repository` | `gocamel.SagaRepository` | at load time (default: in-memory) |
 | `idempotentRepository` | `gocamel.IdempotentRepository` | at load time (default: in-memory) |
 
 ## Placeholders & secrets
@@ -225,9 +264,10 @@ URI credentials are masked and resolved secret values are never included in the 
 
 ## Not supported
 
-Top-level `beans`, `routeConfiguration`, `routeTemplate`, `rest`, `intercept` and `onException` entries are rejected
-with an explicit error: configure them in Go. Languages other than `simple` and `constant` (such as `jq` or `xpath`)
-are not available; use Simple functions such as `${jsonpath:...}` instead.
+Top-level `beans`, `routeConfiguration`, `routeTemplate`, `rest`, `intercept` and top-level `onException` entries are
+rejected with an explicit error: declare `errorHandler` and `onException` inside each `route:` or configure them in Go.
+Expression languages other than `simple` and `constant` (except `split.xpath`) are not available; use Simple functions
+such as `${jsonpath:...}` or `${xpath:...}` instead.
 
 ## Building blocks
 

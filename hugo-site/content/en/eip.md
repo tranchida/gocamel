@@ -722,14 +722,28 @@ func (s *OrderAggregationStrategy) Aggregate(
 | `SetCompletionTimeout(d)`      | Complete after `d` (`time.Duration`) |
 | `SetCompletionPredicate(fn)`   | Complete when predicate returns true |
 
+**Built-in Aggregation Strategies:**
+
+- `gocamel.NewGroupedBodyAggregationStrategy()` — collects each message body into a `[]any` slice (`groupedBody` in YAML).
+- `gocamel.NewGroupedMessageAggregationStrategy()` — collects `{"body", "headers"}` snapshots into a `[]any` slice (`groupedMessage` in YAML).
+- `gocamel.NewUseLatestAggregationStrategy()` — keeps the latest exchange (`useLatest`).
+- `gocamel.NewUseOriginalAggregationStrategy()` — keeps the first exchange (`useOriginal`).
+- `gocamel.NewStringConcatAggregationStrategy(sep)` — joins stringified bodies with `sep` (`stringConcat`).
+
 **Storage Options:**
 
 ```go
 // In-memory (default)
 repo := gocamel.NewMemoryAggregationRepository()
 
-// SQLite persistence
+// SQLite / PostgreSQL persistence
 repo := gocamel.NewSQLAggregationRepository(db, gocamel.SQLAggregationOptions{})
+
+// NATS JetStream KeyValue persistence (components/nats)
+repo, err := nats.NewNATSKVAggregationRepositoryFromJetStream(ctx, js, nats.NATSKVAggregationOptions{
+    Bucket: "camel_aggregations",
+    Prefix: "orders.batch",
+})
 ```
 
 When a route with a completion timeout starts, the groups already held by the

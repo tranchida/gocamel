@@ -130,14 +130,28 @@ func (s *MyAggregationStrategy) Aggregate(
 | `SetCompletionTimeout(d)`      | Compléter après `d` (`time.Duration`)          |
 | `SetCompletionPredicate(fn)`   | Compléter quand le prédicat retourne vrai      |
 
+**Stratégies d'agrégation intégrées :**
+
+- `gocamel.NewGroupedBodyAggregationStrategy()` — regroupe chaque corps de message dans un slice `[]any` (`groupedBody` en YAML).
+- `gocamel.NewGroupedMessageAggregationStrategy()` — regroupe des snapshots `{"body", "headers"}` dans un slice `[]any` (`groupedMessage` en YAML).
+- `gocamel.NewUseLatestAggregationStrategy()` — conserve le dernier échange (`useLatest`).
+- `gocamel.NewUseOriginalAggregationStrategy()` — conserve le premier échange (`useOriginal`).
+- `gocamel.NewStringConcatAggregationStrategy(sep)` — concatène les corps en chaîne séparés par `sep` (`stringConcat`).
+
 **Options de stockage :**
 
 ```go
 // En mémoire (par défaut)
 repo := gocamel.NewMemoryAggregationRepository()
 
-// Persistance SQLite
+// Persistance SQLite / PostgreSQL
 repo := gocamel.NewSQLAggregationRepository(db, gocamel.SQLAggregationOptions{})
+
+// Persistance NATS JetStream KeyValue (components/nats)
+repo, err := nats.NewNATSKVAggregationRepositoryFromJetStream(ctx, js, nats.NATSKVAggregationOptions{
+    Bucket: "camel_aggregations",
+    Prefix: "orders.batch",
+})
 ```
 
 Au démarrage d'une route avec un timeout de complétion, les groupes déjà

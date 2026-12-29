@@ -740,6 +740,8 @@ builder.From("nats-js:siroq.msg.orders.>?stream=SIROQ_MSG&durable=orders-worker&
 
 Outbound headers preserve exact wire key casing (such as `traceparent` and `X-Siroq-*`), strip `Camel*` / sensitive credentials (`Authorization`, `Cookie`, ...) / reserved NATS protocol headers, and reject CR/LF/NUL control characters. Inbound `Camel*` headers are stripped. Use `SetDefaultConn(*nats.Conn)` and `SetDialOptions(...nats.Option)` on `NATSComponent` to share an externally managed connection (never closed on route stop) or configure TLS/NKey/JWT options. During `Stop()` / `GracefulStop()`, in-flight exchanges finish and final JetStream acknowledgements are flushed before the connection is released.
 
+**Persistent Aggregator Repository (`NATSKVAggregationRepository`):** `components/nats` also provides `NewNATSKVAggregationRepository` and `NewNATSKVAggregationRepositoryFromJetStream` implementing `gocamel.AggregationRepository` and `gocamel.ListableAggregationRepository` on top of JetStream KeyValue (with reversible base64url key encoding, prefix isolation, lossless binary/header/property serialization, and automatic completion-timeout restoration across restarts or leader failover).
+
 ### Kafka
 
 High-throughput distributed event streaming with Apache Kafka via `segmentio/kafka-go` (pure Go).
