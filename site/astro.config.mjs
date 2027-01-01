@@ -15,6 +15,50 @@ export default defineConfig({
       title: 'GoCamel',
       description: 'Enterprise Integration Framework for Go — Fluent DSL, EIPs, YAML routes, and 20+ modular components.',
       favicon: '/favicon.svg',
+      head: [
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image',
+            content: 'https://gocamel.tranchida.cloud/og-image.png',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:type',
+            content: 'image/png',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:width',
+            content: '1200',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:height',
+            content: '627',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:alt',
+            content: 'GoCamel — Enterprise Integration Patterns in Go',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            name: 'twitter:image',
+            content: 'https://gocamel.tranchida.cloud/og-image.png',
+          },
+        },
+      ],
       defaultLocale: 'en',
       locales: {
         en: {
